@@ -21,7 +21,7 @@ export function createCharacterStateRuntime({context, scanModelAdapter, notice =
     if(!alive)return false;
     if(!api()&&typeof globals.csbCharacterStateIntercept!=='function'&&!document?.getElementById?.('csb-launcher'))return true;
     const lifecycle=globals.CSBCharacterStateRuntime;
-    if(lifecycle?.version==='1.6.0'&&typeof lifecycle.setMessageFormatter==='function'){
+    if(typeof api()?.applyModifierChanges==='function'&&typeof lifecycle?.setMessageFormatter==='function'){
       lifecycle.setMessageFormatter(formatMessage||null);lifecycle.setScanModelAdapter?.(scanModelAdapter);ensureStyle();return false;
     }
     if(lifecycle&&typeof lifecycle.dispose==='function'){

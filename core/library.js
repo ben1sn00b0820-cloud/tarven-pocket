@@ -16,7 +16,7 @@
  */
 import {connectionLost, lostError} from './idb.js';
 export const LIBRARY_LIMITS = Object.freeze({total:256*1024*1024,photo:12*1024*1024,reference:20*1024*1024,vibe:40*1024*1024});
-export const PHONE_APPS = Object.freeze(['characterinfo','me','roles','engines','presets','gallery','notes','settings','draw','chat','forum','peek','instagram','diary','storyshop','pocketsettings']);
+export const PHONE_APPS = Object.freeze(['characterinfo','supermodifier','me','roles','engines','presets','gallery','notes','settings','draw','chat','forum','peek','instagram','diary','storyshop','pocketsettings']);
 // Accepted only for restoring existing icon preferences; these apps no longer appear in the phone.
 const LEGACY_PHONE_APPS = ['library','listen'];
 export const PHONE_WALLPAPERS = Object.freeze(['sky','silver','midnight','rose','sand','aero','fresh']);

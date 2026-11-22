@@ -3,6 +3,7 @@ import {worldText} from '../core/world.js';
 // and place its id on the home screen below (a reserved slot is replaced by the id).
 //   colors: [tile top, tile bottom / glyph shade, glyph accent]
 export const APPS = {
+  supermodifier: {name: '超級修改系統', glyph: 'sliders', colors: ['#548580', '#204b47', '#ffdda4']},
   characterinfo: {name: '角色信息', eyebrow: '人物卷宗', colors: ['#dce8d4', '#6d917d', '#ead9a5']},
   me: {get name(){return worldText('吾身錄');}, eyebrow: 'Personal', colors: ['#c9decb', '#6e9b80', '#fff0be']},
   roles: {name: '角色庫', eyebrow: 'Character', colors: ['#9ad8ff', '#4a9af0', '#ff9dbb']},
@@ -27,7 +28,7 @@ export const SLOT = null;
 // shown, and a page with only reserved places is left out.
 export const HOME = {
   pages: [
-    ['characterinfo', 'me', 'instagram', 'diary', 'storyshop', 'pocketsettings', 'roles', 'engines'],
+    ['characterinfo', 'me', 'instagram', 'diary', 'storyshop', 'pocketsettings', 'supermodifier', 'engines'],
     ['presets', 'gallery', 'notes', 'forum', 'peek', SLOT, SLOT, SLOT]
   ],
   dock: ['chat', 'draw', 'roles', 'settings']

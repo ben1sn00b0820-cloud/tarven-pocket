@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {encodePhoneEvents, normalizeEvent, parsePhoneEvents, parseRolePhoneCommands, parseUserPhoneCommands, PHONE_LIMITS, PHONE_VERSION} from '../pocket/events.js';
 import {legacyWalletAmount, SPIRIT_MAX} from '../core/currency.js';
@@ -9,7 +10,10 @@ const user = {userName: '小雨', characterName: '阿澤', isUser: true, message
 const role = {...user, isUser: false};
 
 test('spirit protocol version and structured money limits retain exact historical tails', () => {
-  assert.equal(PHONE_VERSION, '0.16.0');
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(PHONE_VERSION, manifest.version);
+  assert.equal(pkg.version, manifest.version);
   assert.equal(PHONE_LIMITS.amount, SPIRIT_MAX);
   const event = {id: 'old-payment', app: 'wechat', action: 'transfer', from: '阿澤', to: '小雨'};
   for (const amount of [0.01, 12.34, 88.5, 200000.01, SPIRIT_MAX - 0.01, SPIRIT_MAX]) {

@@ -11,8 +11,8 @@ export function characterStateScope(c) {
   return JSON.stringify([c.groupId ?? null, c.characters?.[c.characterId]?.avatar ?? c.characterId ?? null, chatId]);
 }
 
-/** Read-only public contract. Mutations stay in the existing guarded editor. */
-export function createCharacterStateBridge({context, snapshot, openEditor, openManager, openScanner, mountView, setInlineCards, setPresence, setCurrentPresence:changeCurrentPresence, deleteCharacter, restoreCharacter, target = globalThis, onError = () => {}}) {
+/** Detached snapshots and chat-scoped operations on the owning controller. */
+export function createCharacterStateBridge({context, snapshot, openEditor, openManager, openScanner, mountView, setInlineCards, setPresence, setCurrentPresence:changeCurrentPresence, deleteCharacter, restoreCharacter, applyModifierChanges, target = globalThis, onError = () => {}}) {
   let alive = true, signature;
   const listeners = new Set(), mounts = new Set();
   const stale = () => Object.assign(Error('角色狀態或對話已變動，請重新開啟角色資料。'), {code:'STALE'});
@@ -92,7 +92,18 @@ export function createCharacterStateBridge({context, snapshot, openEditor, openM
     if(!alive||context()?.chatMetadata!==c.chatMetadata||context()?.chat!==c.chat||characterStateScope(context())!==current.scope)throw stale();
     notify();return result;
   }
-  const api = Object.freeze({apiVersion:BRIDGE_VERSION,runtimeVersion:'1.6.0',getSnapshot,getRevision,openEditor:edit,openManager:manage,openScanner:scan,subscribe,mount,setInlineCards:setInline,setPresence:setCurrentPresence,
+  const api = Object.freeze({apiVersion:BRIDGE_VERSION,runtimeVersion:'1.7.0',getSnapshot,getRevision,openEditor:edit,openManager:manage,openScanner:scan,subscribe,mount,setInlineCards:setInline,setPresence:setCurrentPresence,
+    async applyModifierChanges(changes, {scope, revision} = {}) {
+      const c = context(), metadata = c?.chatMetadata, chat = c?.chat, current = getSnapshot();
+      if (!current || scope !== current.scope || revision !== current.revision) throw stale();
+      if (!current.enabled) throw Error('角色信息已停用，請先啟用');
+      if (typeof applyModifierChanges !== 'function') throw Error('請更新角色信息以使用超級修改系統');
+      const result = await applyModifierChanges(changes);
+      const now = context();
+      if (!alive || now?.chatMetadata !== metadata || now?.chat !== chat || characterStateScope(now) !== scope) throw stale();
+      notify();
+      return result;
+    },
     setCurrentPresence(id,present,options={}){if(typeof present!=='boolean')throw TypeError('目前在場必須是布林值');return mutateCharacter(changeCurrentPresence,id,present,options);},
     deleteCharacter:(id,options={})=>mutateCharacter(deleteCharacter,id,undefined,options),
     restoreCharacter:(id,options={})=>mutateCharacter(restoreCharacter,id,undefined,options)});

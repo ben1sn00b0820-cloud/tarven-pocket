@@ -1,6 +1,6 @@
 import {ScanService} from './scan.js';
 import {clone,uid,newDatabase,defaultSettings} from './schema.js';
-import {validateSchema,validateState,applyUpdate,replay,anchorFor,makePrompt,makeBackup,validateBackup,parseCSB21,isDeletedCharacter} from './core.js';
+import {validateSchema,validateState,applyUpdate,replay,anchorFor,makePrompt,makeBackup,validateBackup,parseCSB21,isDeletedCharacter,assertSafe,safeId} from './core.js';
 export const KEY='csb_character_state_v1';
 
 export class StateController {
@@ -10,7 +10,16 @@ export class StateController {
   settings(){const c=this.context();if(!c.extensionSettings[KEY])c.extensionSettings[KEY]=defaultSettings();return c.extensionSettings[KEY];}
   db(){const c=this.context();if(!c.chatMetadata[KEY])c.chatMetadata[KEY]=newDatabase(this.settings().template);return c.chatMetadata[KEY];}
   getSnapshot({readOnly=false}={}){
-    const c=this.context(),db=readOnly?(c.chatMetadata[KEY]??newDatabase(c.extensionSettings?.[KEY]?.template)):this.db(),settings=readOnly?(c.extensionSettings?.[KEY]??defaultSettings()):this.settings();
+    const c=this.context();
+    const settings=readOnly?(c.extensionSettings?.[KEY]??(this.readOnlySettings??=defaultSettings())):this.settings();
+    let db=readOnly?c.chatMetadata[KEY]:this.db();
+    // Keep the revision stable when opening two read-only views of an uninitialized chat.
+    if(!db){
+      if(this.emptyChat?.metadata!==c.chatMetadata||this.emptyChat.template!==settings.template){
+        this.emptyChat={metadata:c.chatMetadata,template:settings.template,db:newDatabase(settings.template)};
+      }
+      db=this.emptyChat.db;
+    }else{this.emptyChat=null;}
     if(!readOnly){if(this.ensureIds(c))this.pendingChats.add(c.chatMetadata);this.migrateInformation(c,db);}
     const entries=c.chat.map(m=>[m,m.mes,m.swipe_id??0,!!m.is_user,!!m.is_system,m.extra?.csb_uid,m.extra?.csb_order]);
     const prior=this.cache,refs=[db,db.seed,db.schema,db.schema.fields.length,db.schema.groups.length,db.manual,db.manual.length,db.locks,db.presenceOverrides,JSON.stringify(db.presenceOverrides??{}),db.pinned,db.ignoredIds,db.deletedCharacters,settings.allowNew,settings.enabled,settings.inlineCards];
@@ -123,7 +132,72 @@ export class StateController {
     catch(error){for(const key of Object.keys(before))if(db[key]===staged[key]){if(before[key]===undefined)delete db[key];else db[key]=before[key];}this.invalidate();this.onChange();throw error;}
     finally{this.presenceSaving=false;}
   }
-  async saveSchema(schema){const c=this.context(),next=validateSchema(schema),db=this.db();
+  async applyModifierChanges(changes) {
+    if (this.presenceSaving || this.scanner.pending?.committing) throw Error('正在保存角色資料，請稍後');
+    if (!Array.isArray(changes) || !changes.length || changes.length > 300) throw Error('單次修改需包含 1～300 位角色');
+    assertSafe(changes);
+    const c = this.context(), guard = this.contextGuard(c);
+    const {db, state, settings} = this.getSnapshot();
+    if (settings.enabled === false) throw Error('角色信息已停用，請先啟用');
+
+    const newFields = [], characters = [];
+    for (const change of changes) {
+      if (!change || typeof change !== 'object' || !safeId(change.id)) throw Error('角色 ID 不合法');
+      if (change.values !== undefined && (!change.values || typeof change.values !== 'object' || Array.isArray(change.values) || Object.values(change.values).some(value=>value===undefined))) {
+        throw Error('角色欄位需提供明確的值，清空欄位請使用 null');
+      }
+      const existing = Object.hasOwn(state.characters, change.id) ? state.characters[change.id] : null;
+      if (!existing && (!change.id.startsWith('c_') || !change.name)) throw Error('新角色需要 c_ 開頭的 ID 與姓名');
+      if (change.fields !== undefined) {
+        if (!Array.isArray(change.fields)) throw Error('新增欄位格式錯誤');
+        newFields.push(...change.fields);
+      }
+      // Keep an explicit name on every durable row so it can survive a later swipe
+      // or deletion of the original message that introduced the character.
+      const update = {id:change.id, name:change.rename ?? existing?.name ?? change.name,
+        set:change.values ?? {}, reason:'使用者確認超級修改系統的修改'};
+      for (const key of ['aliases','template','present']) if (Object.hasOwn(change, key)) update[key] = change[key];
+      if (!existing && (isDeletedCharacter(change, db.deletedCharacters) || isDeletedCharacter(update, db.deletedCharacters))) throw Error('請先還原已刪除的角色');
+      characters.push(update);
+    }
+    const schema = newFields.length ? validateSchema({...db.schema, fields:[...db.schema.fields, ...newFields]}) : db.schema;
+    const payload = {version:1, characters};
+    const verified = applyUpdate(state, schema, payload, {manual:true, includeHidden:true});
+    const before = {schema:db.schema, manual:db.manual, locks:db.locks, presenceOverrides:db.presenceOverrides};
+    const locks = {...db.locks}, overrides = {...db.presenceOverrides};
+    for (const row of characters) {
+      // A manual change to a locked field updates its locked value too. All
+      // unrelated field locks and fixed presence choices retain their meaning.
+      if (locks[row.id]) {
+        const editedLocks = {...locks[row.id]};
+        for (const key of Object.keys(row.set)) if (Object.hasOwn(editedLocks, key)) editedLocks[key] = verified.state.characters[row.id].values[key];
+        locks[row.id] = editedLocks;
+      }
+      if (Object.hasOwn(row,'present')) delete overrides[row.id];
+    }
+
+    const staged = {schema, manual:[...db.manual], locks, presenceOverrides:overrides};
+    this.presenceSaving = true;
+    try {
+      Object.assign(db, staged);
+      const changed = this.addManual(payload);
+      await this.persist(c, changed);
+      guard();
+      return true;
+    } catch (error) {
+      for (const key of Object.keys(before)) {
+        if (db[key] !== staged[key]) continue;
+        if (before[key] === undefined) delete db[key];
+        else db[key] = before[key];
+      }
+      this.invalidate();
+      this.onChange();
+      throw error;
+    } finally {
+      this.presenceSaving = false;
+    }
+  }
+  async saveSchema(schema){if(this.presenceSaving)throw Error('正在保存角色資料，請稍後');const c=this.context(),next=validateSchema(schema),db=this.db();
     // Configuration edits do not rewrite stored snapshots. Validate conversions against live data.
     const old=this.getSnapshot().state;
     for(const f of next.fields){const prev=db.schema.fields.find(p=>p.id===f.id);if(prev&&prev.type!==f.type)throw Error('不能直接變更既有欄位類型，請新增欄位');}
@@ -139,11 +213,11 @@ export class StateController {
   }
   exportBackup(){const {db,state,result}=this.getSnapshot();return makeBackup(db,state,result.unlockedState);}
   validateImport(data){return validateBackup(data);}
-  async importBackup(data){const valid=validateBackup(data),c=this.context();const changed=this.ensureIds(c),db=newDatabase(valid.schema);
+  async importBackup(data){if(this.presenceSaving)throw Error('正在保存角色資料，請稍後');const valid=validateBackup(data),c=this.context();const changed=this.ensureIds(c),db=newDatabase(valid.schema);
     db.seed=valid.state;db.locks=valid.locks;db.pinned=valid.pinned;db.presenceOverrides=valid.presenceOverrides;db.deletedCharacters=valid.deletedCharacters;db.ignoredIds=c.chat.map(m=>m.extra.csb_uid);
     c.chatMetadata[KEY]=db;await this.persist(c,changed);
   }
-  async importLegacy(source){const c=this.context(),s=this.getSnapshot(),converted=parseCSB21(source,s.db.schema,s.state);
+  async importLegacy(source){if(this.presenceSaving)throw Error('正在保存角色資料，請稍後');const c=this.context(),s=this.getSnapshot(),converted=parseCSB21(source,s.db.schema,s.state);
     // Validate before schema or journal mutation, preserving existing data on malformed imports.
     applyUpdate(s.state,converted.schema,converted.payload,{manual:true});s.db.schema=converted.schema;
     const changed=this.addManual(converted.payload);await this.persist(c,changed);
@@ -172,6 +246,7 @@ export class StateController {
   async pullMvu(){
     const m=this.mvu();if(!m)throw Error('未偵測到已啟動的 MVU');const c=this.context();if(!c.chat.length)throw Error('沒有可讀取的 MVU 訊息');
     const data=await m.getMvuData({type:'message',message_id:c.chat.length-1});this.assertContext(c);
+    if(this.presenceSaving)throw Error('正在保存角色資料，請稍後');
     const valid=validateBackup(data?.stat_data?.csb);
     // Pull as a manual, branch-local update; no unrelated MVU namespace is consumed.
     const merged=clone(this.db().schema);

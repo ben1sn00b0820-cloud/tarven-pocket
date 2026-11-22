@@ -80,11 +80,11 @@ export function validateState(input,schema) {
   }
   return state;
 }
-export function applyUpdate(before,schema,payload,{manual=false,locks={},allowNew=true,historical=false}={}) {
+export function applyUpdate(before,schema,payload,{manual=false,locks={},allowNew=true,historical=false,includeHidden=false}={}) {
   object(payload,'更新');if(payload.version!==1)throw Error('更新 version 必須是 1');
   if(!Array.isArray(payload.characters)||payload.characters.length>300)throw Error('characters 必須是陣列（單次最多 300 名）');
   const next={scene:{...before.scene},characters:{...before.characters}},changes=[],presenceChanges=[],warnings=[],seen=new Set();
-  const fmap=new Map(schema.fields.filter(f=>historical||!f.hidden).map(f=>[f.id,f]));
+  const fmap=new Map(schema.fields.filter(f=>historical||(manual&&includeHidden)||!f.hidden).map(f=>[f.id,f]));
   for(const update of payload.characters){
     object(update,'角色更新');const id=update.id;
     if(!safeId(id)||seen.has(id))throw Error('角色 ID 不合法或重複');seen.add(id);
@@ -195,7 +195,16 @@ export function replay(db,messages,options={}) {
       changes.push(...r.changes.map(c=>({...c,index,manual})));warnings.push(...r.warnings.map(message=>({index,message})));
     }catch(error){errors.push({index,message:error.message});}
   };
-  if(!resume){for(const event of edits.get('start')??[])apply(event.payload,-1,true);for(const event of durable.get(-1)??[])apply(event.payload,-1,true);for(const event of presenceEdits.get('start')??[])apply(event.payload,-1,true);}
+  const order=new Map((db.manual??[]).map((event,index)=>[event,index]));
+  function applyManualAt(index,anchor){
+    for(const event of edits.get(anchor)??[])apply(event.payload,index,true);
+    const saved=durable.get(index)??[],scanned=presenceEdits.get(anchor)??[];
+    // Honor the user's actual edit order when a scan and a manual presence
+    // correction share a turn. Only the scan depends on the original swipe.
+    const sequence=saved.length&&scanned.length?[...saved,...scanned].sort((a,b)=>order.get(a)-order.get(b)):saved.length?saved:scanned;
+    for(const event of sequence)apply(event.payload,index,true);
+  }
+  if(!resume)applyManualAt(-1,'start');
   for(let index=start;index<messages.length;index++){
     const message=messages[index],skipped=ignored.has(message.extra?.csb_uid);
     if(!skipped&&!message.is_user&&!message.is_system){try{const record=db.processed?.[anchors[index]];if(record){
@@ -219,9 +228,7 @@ export function replay(db,messages,options={}) {
         }
         apply(accepted,index,false,record);warnings.push(...(record.warnings??[]).map(message=>({index,message})));
       }else{const raw=extractUpdate(message.mes);if(raw){const normalized=normalizeIncomingIdentities(filterDeletedUpdate(raw,db.deletedCharacters,state),state);for(const d of normalized.diagnostics)(d.kind==='error'?errors:warnings).push({index,message:d.message});apply(normalized.payload,index);}}}catch(error){errors.push({index,message:error.message});}}
-    for(const event of edits.get(anchors[index])??[])apply(event.payload,index,true);
-    for(const event of durable.get(index)??[])apply(event.payload,index,true);
-    for(const event of presenceEdits.get(anchors[index])??[])apply(event.payload,index,true);
+    applyManualAt(index,anchors[index]);
     frames.push(skipped?null:state);
   }
   const unlockedState=state;

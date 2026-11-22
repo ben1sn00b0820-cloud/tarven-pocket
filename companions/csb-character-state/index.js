@@ -140,7 +140,7 @@ function render(snapshot=null){
   }finally{observeChat();}
 }
 async function settle(session=epoch){
-  if(session!==epoch||!started)return;scheduled=null;if(!controller)return;if(isBusy()){schedule();return;}
+  if(session!==epoch||!started)return;scheduled=null;if(!controller)return;if(isBusy()||controller.presenceSaving){schedule();return;}
   const owner=controller;
   try{
     const c=context(),scope=characterStateScope(c);if(!scope){bridge?.notify();return;}
@@ -183,9 +183,9 @@ export function initialize(){
   const c=context(),events=c.eventTypes??c.event_types??{};
   if(!c.eventSource?.on)return null;
   started=true;epoch++;generation=createGenerationGuard({context,document,readHostState:readHostGeneration});loadHostGeneration();controller=new StateController({context,getMvu:()=>globalThis.Mvu,isBusy});
-  bridge=createCharacterStateBridge({context,snapshot:readPublicSnapshot,openEditor:showEditor,openManager:showManager,openScanner:showScanner,mountView:mountInformation,setInlineCards:enabled=>guardedController().setInlineCards(enabled),setPresence:(id,mode)=>guardedController().setPresence(id,mode),setCurrentPresence:(id,present)=>guardedController().setCurrentPresence(id,present),deleteCharacter:id=>guardedController().deleteCharacter(id),restoreCharacter:id=>guardedController().restoreCharacter(id),onError:report});
+  bridge=createCharacterStateBridge({context,snapshot:readPublicSnapshot,openEditor:showEditor,openManager:showManager,openScanner:showScanner,mountView:mountInformation,setInlineCards:enabled=>guardedController().setInlineCards(enabled),setPresence:(id,mode)=>guardedController().setPresence(id,mode),setCurrentPresence:(id,present)=>guardedController().setCurrentPresence(id,present),deleteCharacter:id=>guardedController().deleteCharacter(id),restoreCharacter:id=>guardedController().restoreCharacter(id),applyModifierChanges:changes=>guardedController().applyModifierChanges(changes),onError:report});
   globalThis.CSBCharacterState=bridge.api;globalThis.csbCharacterStateIntercept=intercept;
-  lifecycle=Object.freeze({version:'1.6.0',dispose,initialize,setMessageFormatter,setScanModelAdapter,intercept});globalThis.CSBCharacterStateRuntime=lifecycle;
+  lifecycle=Object.freeze({version:'1.7.0',dispose,initialize,setMessageFormatter,setScanModelAdapter,intercept});globalThis.CSBCharacterStateRuntime=lifecycle;
   if(typeof globalThis.MutationObserver==='function'){observer=new MutationObserver(chatMutated);observeChat();}
   controller.scanner.onStatus=message=>{
     if(!started||/^AI 正在分析|^第 \d+\/\d+ 批.*重試/.test(message))return;

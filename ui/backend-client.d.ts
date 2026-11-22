@@ -666,6 +666,8 @@ export interface CharacterInfoOptions { /** Rejects the operation if the user ha
 export interface CharacterInfoView { refresh(): void; dispose(): void; }
 /** Installed-panel API: facade plus actions that access the current SillyTavern chat. */
 export interface BackendAPI extends BackendFacade {
+    /** Opens the editor beneath the current story reply. */
+    openSuperModifier(): void;
     /** Reads the current persistent character database; null if no active snapshot is available. */
     characterInfoSnapshot(): Promise<CharacterInfoSnapshot | null>;
     /** Mounts the shared information app into a container owned by this connected panel's document. */

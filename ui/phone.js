@@ -225,6 +225,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
 
   // ---------- Navigation ----------
   function open(name, roleId) {
+    if (name === 'supermodifier') return run(() => api.openSuperModifier());
     if (!FACTORIES[name]) return;
     sheet?.close(null);
     unlock();

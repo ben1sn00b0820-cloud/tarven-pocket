@@ -397,6 +397,7 @@ export class ScanService{
   }
   preview(){return this.pending?clone(this.pending.proposal):null;}
   async apply(token,selections){
+    if(this.host.presenceSaving)throw Error('正在保存角色資料，請稍後');
     const pending=this.pending;if(pending?.committing)throw Error('正在保存掃描結果，請勿重複套用');if(!pending||pending.proposal.token!==token)throw Error('掃描結果已過期，請重新掃描');
     this.assertCapture(pending.cap,{state:true});
     if(!Array.isArray(selections)||selections.length>300)throw Error('勾選資料格式錯誤');
