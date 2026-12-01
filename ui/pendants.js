@@ -1,4 +1,4 @@
-// 头像挂件, drawn in SVG over the user's avatar. The drawing box is larger than the avatar (see .pendant in phone.css):
+// 頭像掛件, drawn in SVG over the user's avatar. The drawing box is larger than the avatar (see .pendant in phone.css):
 // the avatar is the circle at (50, 50) with radius 37 in a 100 × 100 box, so ears, a halo or flowers can stick out.
 const R = 37;
 const at = (deg, r = R) => [50 + r * Math.cos(deg * Math.PI / 180), 50 + r * Math.sin(deg * Math.PI / 180)].map(n => +n.toFixed(2));

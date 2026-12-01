@@ -12,9 +12,9 @@ export const WALLET_LIMITS = {ledger: 300, gifts: 100, received: 200, inventory:
 
 /** Decorations sold in the shop: key → [name, price]. The free ones are in core/chat.js (BUBBLES, FRAMES, BACKGROUNDS). */
 export const PREMIUM = Object.freeze({
-  bubble: Object.freeze({aurora: ['极光', 88], sakura: ['樱花信笺', 66], gold: ['鎏金', 128], glass: ['冰晶', 99], galaxy: ['银河', 168]}),
-  frame: Object.freeze({crown: ['皇冠', 188], wings: ['天使之翼', 268], neon: ['霓虹环', 128], bunny: ['兔耳蝴蝶结', 99], butterfly: ['蝴蝶', 158]}),
-  background: Object.freeze({aurora: ['极光夜', 198], sunset: ['晚霞', 128], ocean: ['海浪', 158], meteor: ['流星雨', 228], garden: ['花园', 138]})
+  bubble: Object.freeze({aurora: ['極光', 88], sakura: ['櫻花信箋', 66], gold: ['鎏金', 128], glass: ['冰晶', 99], galaxy: ['銀河', 168]}),
+  frame: Object.freeze({crown: ['皇冠', 188], wings: ['天使之翼', 268], neon: ['霓虹環', 128], bunny: ['兔耳蝴蝶結', 99], butterfly: ['蝴蝶', 158]}),
+  background: Object.freeze({aurora: ['極光夜', 198], sunset: ['晚霞', 128], ocean: ['海浪', 158], meteor: ['流星雨', 228], garden: ['花園', 138]})
 });
 export const DECOR_KINDS = Object.freeze({get bubble(){return worldText('傳音氣泡');}, get frame(){return worldText('玉符掛飾');}, get background(){return worldText('傳音背景');}});
 export const decorKey = (kind, key) => kind + ':' + key;
@@ -92,8 +92,8 @@ export function normalizeWallet(value) {
 /** Every gift the shop offers: its own, then the user's. */
 export const shopGifts = wallet => [...SHOP_GIFTS.map(g => ({...g, own: false})), ...(wallet?.gifts || []).map(g => ({...g, own: true}))];
 
-/** A gift a character sends (「[礼物 花束] 附言」): an emoji picked from what it is called. */
-const GUESS = [[/花|玫瑰|rose|flower/i, '💐'], [/奶茶|茶/, '🧋'], [/咖啡|coffee/i, '☕'], [/蛋糕|甜点|cake/i, '🍰'], [/巧克力|chocolate/i, '🍫'], [/糖/, '🍬'], [/信|letter/i, '💌'], [/项链|necklace/i, '📿'], [/戒指|ring/i, '💍'], [/熊|玩偶|娃娃|plush/i, '🧸'], [/香水|perfume/i, '🌸'], [/游戏|switch|game/i, '🎮'], [/书|book/i, '📚'], [/耳机|音乐|唱片/, '🎧'], [/围巾|衣|外套|裙/, '🧣'], [/手表|表/, '⌚'], [/票|电影/, '🎟️'], [/包/, '👜']];
+/** A gift a character sends (「[禮物 花束] 附言」): an emoji picked from what it is called. */
+const GUESS = [[/花|玫瑰|rose|flower/i, '💐'], [/奶茶|茶/, '🧋'], [/咖啡|coffee/i, '☕'], [/蛋糕|甜點|cake/i, '🍰'], [/巧克力|chocolate/i, '🍫'], [/糖/, '🍬'], [/信|letter/i, '💌'], [/項鍊|necklace/i, '📿'], [/戒指|ring/i, '💍'], [/熊|玩偶|娃娃|plush/i, '🧸'], [/香水|perfume/i, '🌸'], [/遊戲|switch|game/i, '🎮'], [/書|book/i, '📚'], [/耳機|音樂|唱片/, '🎧'], [/圍巾|衣|外套|裙/, '🧣'], [/手錶|表/, '⌚'], [/票|電影/, '🎟️'], [/包/, '👜']];
 export const guessEmoji = name => GUESS.find(([re]) => re.test(String(name)))?.[1] || '🎁';
 
 /** How much the ledger kinds read as. */

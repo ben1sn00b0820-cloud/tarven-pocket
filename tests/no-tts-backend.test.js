@@ -88,9 +88,9 @@ test('chat and call request builders ignore legacy voice bindings and render old
   const call = buildCallRequest({preset, mode: 'incoming', contact: member, voiceFormat: 'VOICE_FORMAT_SENTINEL', voiceRules: 'VOICE_RULES_SENTINEL'});
   for (const request of [chat, call]) {
     assert.doesNotMatch(JSON.stringify(request), /SHOULD_NOT_INJECT|VOICE_FORMAT_SENTINEL|VOICE_RULES_SENTINEL/);
-    assert.match(request[0].content, /不输出 TTS 标签/);
+    assert.match(request[0].content, /不[輸输]出 TTS [標标][籤签]/);
   }
-  const legacy = DEFAULT_FORMAT.replace('{角色}', '雲璃').replace('{情绪}', 'calm').replace('{文本}', 'Hello').replace('{译文}', '你好');
+  const legacy = DEFAULT_FORMAT.replace('{角色}', '雲璃').replace('{情緒}', 'calm').replace('{文本}', 'Hello').replace('{譯文}', '你好');
   assert.deepEqual(parseChatReply(`雲璃：${legacy}`, {members: [member], voiceFormat: DEFAULT_FORMAT, voiceNames: ['雲璃']}), [{from: '雲璃', kind: 'text', text: '你好'}]);
 });
 

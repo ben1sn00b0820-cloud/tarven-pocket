@@ -1,6 +1,7 @@
 // Voice engines, NovelAI for drawing, and llm: the phone's own text model (an OpenAI-compatible API).
 import {connectionLost} from './idb.js';
-const engines=['fish','mini','eleven','mimo','nai','llm','gpt'];
+export const KEY_ENGINES=Object.freeze(['fish','mini','eleven','mimo','doubao','custom','nai','llm','gpt','embed','brave','stepfun','lyria','replicate']);
+const engines=KEY_ENGINES;
 // Keys copied from web pages and chat apps often carry invisible characters (zero-width spaces, line breaks), full-width
 // letters typed with a Chinese input method, quotes, or a "Bearer " prefix. No key contains any of these, and a service
 // answers such a key with 401 although the key itself is valid, so they are taken out before the key is kept or sent.
@@ -10,14 +11,14 @@ export function cleanKey(value){
  return key;
 }
 // Engines that take several keys, one per line: when one is refused or used up, the next one is used (core/providers.js).
-export const MULTI_KEY=new Set(['fish','mini','eleven','mimo']);
+export const MULTI_KEY=new Set(['fish','mini','eleven','mimo','doubao']);
 function checkKey(key){if(key.length>4096)throw Error('金鑰格式無效');if(/[^\x21-\x7E]/.test(key))throw Error('金鑰裡有不是英文字母、數字或符號的字，請回到官網重新複製一次');return key;}
-// The text model keeps one key per connection preset: lines of "<preset id><tab><key>". A key saved before presets
+// Text and image models keep one key per connection preset: lines of "<preset id><tab><key>". A key saved before presets
 // (a line without a tab) belongs to the first preset, 'default'.
 export function parseTextKeys(value){const out=new Map();for(const line of String(value??'').split('\n')){if(!line.trim())continue;const at=line.indexOf('\t'),id=at<0?'default':line.slice(0,at).trim(),key=checkKey(cleanKey(at<0?line:line.slice(at+1)));if(/^[\w-]{1,64}$/.test(id)&&key)out.set(id,key);}return out;}
 export const joinTextKeys=map=>[...map].filter(([,key])=>key).map(([id,key])=>id+'\t'+key).join('\n');
 export function validateKey(engine,value){if(!engines.includes(engine))throw Error('引擎無效');
- if(engine==='llm')return joinTextKeys(parseTextKeys(value));
+ if(engine==='llm'||(['nai','gpt','custom'].includes(engine)&&String(value??'').includes('\t')))return joinTextKeys(parseTextKeys(value));
  // Several keys come one per line (commas, semicolons and spaces also separate them); repeats are kept once, in order.
  if(MULTI_KEY.has(engine)){const keys=[...new Set(String(value??'').normalize('NFKC').split(/[\s,;，；、]+/).map(cleanKey).filter(part=>part&&!/^bearer$/i.test(part)))];if(keys.length>50)throw Error('最多填 50 個金鑰');return keys.map(checkKey).join('\n');}
  return checkKey(cleanKey(value));}
@@ -33,8 +34,8 @@ export class LocalKeyStore{
 /** Why the browser would not keep something: full, or site data not allowed (private window, blocked cookies). */
 export function storageFailure(error){
  const full=error?.name==='QuotaExceededError'||/quota|full|space/i.test(String(error?.message||''));
- return full?'浏览器的网站存储满了，密钥没有存上：先在 设置 → 备份与恢复 备份一次，再清理这个酒馆地址的网站数据，或者删掉占地方的插件数据'
-  :'浏览器不让保存密钥：可能是无痕窗口，或者禁用了这个网站的数据（Cookie 和网站数据）';
+ return full?'瀏覽器的網站儲存滿了，金鑰沒有存上：先在 設定 → 備份與恢復 備份一次，再清理這個酒館地址的網站資料，或者刪掉佔地方的外掛資料'
+  :'瀏覽器不讓儲存金鑰：可能是無痕視窗，或者停用了這個網站的資料（Cookie 和網站資料）';
 }
 const KEY_DB='st-iphonie-keys',KEY_STORE='keys';
 /**
@@ -45,36 +46,60 @@ const KEY_DB='st-iphonie-keys',KEY_STORE='keys';
  * A key that could not be written still works until the page is closed; onError says so.
  */
 export class KeyStore{
- constructor(scope,{indexedDB=globalThis.indexedDB,storage=()=>globalThis.localStorage,onError=()=>{}}={}){this.scope=String(scope);this.factory=indexedDB;this.legacy=new LocalKeyStore(scope,storage);this.onError=onError;this.keys=new Map();this.touched=new Set();this.db=null;this.opening=null;this.writing=Promise.resolve();this.fallback=false;}
+ constructor(scope,{indexedDB=globalThis.indexedDB,storage=()=>globalThis.localStorage,onError=()=>{}}={}){this.scope=String(scope);this.factory=indexedDB;this.legacy=new LocalKeyStore(scope,storage);this.onError=onError;this.keys=new Map();this.failures=new Map();this.touched=new Set();this.db=null;this.opening=null;this.writing=Promise.resolve();this.fallback=false;}
  open(){return this.opening??=this.#open();}
  async #open(){
   // A database of this name without the store (made by something else opening it first) is upgraded once to add it.
   const connect=version=>new Promise((resolve,reject)=>{const req=version?this.factory.open(KEY_DB,version):this.factory.open(KEY_DB);req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(KEY_STORE))req.result.createObjectStore(KEY_STORE,{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('blocked'));});
   try{this.db=await connect(0);if(!this.db.objectStoreNames.contains(KEY_STORE)){const next=this.db.version+1;this.db.close();this.db=await connect(next);}}
-  catch{this.fallback=true;try{for(const [engine,key] of this.legacy.load())if(!this.touched.has(engine))this.keys.set(engine,key);}catch{}return this;}
+  catch(error){return this.#fallback(error);}
   this.#watch(this.db);
-  const rows=await this.#run('readonly',store=>store.getAll()).catch(()=>[]);
-  // A key saved before this finished (save() does not wait) is newer than what is stored.
+  let rows;
+  try { rows = await this.#run('readonly',store=>store.getAll()); }
+  catch(error) { return this.#fallback(error); }
   for(const row of rows||[])if(row?.scope===this.scope&&engines.includes(row.engine)&&!this.touched.has(row.engine)){try{const key=validateKey(row.engine,row.key);if(key)this.keys.set(row.engine,key);}catch{}}
-  // Keys of older versions: moved over, then taken out of localStorage (which frees a little of its room too).
-  let old=new Map();try{old=this.legacy.load();}catch{}
-  const moving=[...old].filter(([engine])=>!this.keys.has(engine)&&!this.touched.has(engine));
-  for(const [engine,key] of moving)this.keys.set(engine,key);
-  if(old.size){try{await this.#run('readwrite',store=>{for(const [engine,key] of moving)store.put({id:this.scope+':'+engine,scope:this.scope,engine,key});});for(const engine of old.keys())this.legacy.drop(engine);}catch{/* kept in localStorage; tried again next time */}}
+  let old=new Map(), pending=new Map();
+  try { old=this.legacy.load(); pending=this.#pending(); }
+  catch(error) { this.onError(error.message); }
+  const moving=new Map([...old].filter(([engine])=>!this.keys.has(engine)&&!this.touched.has(engine)));
+  // Explicit fallback writes (including a cleared key) are newer than the database copy.
+  for(const [engine,key] of pending)if(!this.touched.has(engine))moving.set(engine,key);
+  for(const [engine,key] of moving)if(key)this.keys.set(engine,key);else this.keys.delete(engine);
+  if(old.size||pending.size){try{
+    await this.#run('readwrite',store=>{for(const [engine,key] of moving){const id=this.scope+':'+engine;if(key)store.put({id,scope:this.scope,engine,key});else store.delete(id);}});
+    for(const engine of old.keys())this.legacy.drop(engine);
+    for(const [engine,key] of pending)this.#dropPending(engine,key);
+  }catch(error){this.onError('金鑰還保留在備用儲存裡，下次開啟會再嘗試恢復。'+storageFailure(error));}}
+
+  return this;
+ }
+ #pending(){const out=new Map(),storage=this.legacy.storage();for(const engine of engines){const raw=storage.getItem(this.legacy.prefix+'pending:'+engine);if(raw!==null){const value=JSON.parse(raw);if(typeof value!=='string')throw Error('備用金鑰記錄損壞，請重新填寫金鑰');out.set(engine,validateKey(engine,value));}}return out;}
+ #keepPending(engine,key){try{this.legacy.storage().setItem(this.legacy.prefix+'pending:'+engine,JSON.stringify(key));}catch(error){throw Error(storageFailure(error));}}
+ #dropPending(engine,key){try{const storage=this.legacy.storage(),name=this.legacy.prefix+'pending:'+engine;if(storage.getItem(name)===JSON.stringify(key))storage.removeItem(name);}catch{}}
+ #fallback(error){
+  this.fallback=true;
+  this.onError('金鑰資料庫暫時讀不到，正在使用備用儲存；資料庫裡的金鑰沒有被清空。'+String(error?.message||''));
+  try{const old=this.legacy.load(),pending=this.#pending();for(const [engine,key] of new Map([...old,...pending]))if(!this.touched.has(engine)){if(key)this.keys.set(engine,key);else this.keys.delete(engine);}}
+  catch(error){this.onError(error.message);}
   return this;
  }
  load(){return new Map(this.keys);}
  save(engine,value){
-  if(this.fallback){const key=this.legacy.save(engine,value);if(key)this.keys.set(engine,key);else this.keys.delete(engine);return key;}
+  if(this.fallback){const key=validateKey(engine,value);this.#keepPending(engine,key);this.touched.add(engine);if(key)this.keys.set(engine,key);else this.keys.delete(engine);return key;}
   const key=validateKey(engine,value);if(key)this.keys.set(engine,key);else this.keys.delete(engine);
   this.touched.add(engine);
   const id=this.scope+':'+engine;
   // An old copy left in localStorage (a move that failed) is dropped too, so a cleared key cannot come back.
-  this.writing=this.writing.then(()=>this.open()).then(()=>this.fallback?this.legacy.save(engine,key):this.#run('readwrite',store=>key?store.put({id,scope:this.scope,engine,key}):store.delete(id))).then(()=>{if(!this.fallback)this.legacy.drop(engine);}).catch(error=>{this.onError('密钥这次能用，但没有存进浏览器，刷新以后要重新填。'+storageFailure(error));});
+  this.writing=this.writing.then(()=>this.open()).then(async()=>{
+    if(this.fallback){this.#keepPending(engine,key);this.failures.delete(engine);return;}
+    let pending;try{pending=this.#pending().get(engine);}catch{/* The primary database does not depend on localStorage being readable. */}
+    await this.#run('readwrite',store=>key?store.put({id,scope:this.scope,engine,key}):store.delete(id));
+    this.legacy.drop(engine);if(pending!==undefined)this.#dropPending(engine,pending);this.failures.delete(engine);
+  }).catch(error=>{this.failures.set(engine,error);this.onError('金鑰這次能用，但沒有存進瀏覽器，重新整理以後要重新填。'+storageFailure(error));});
   return key;
  }
  /** Resolves when every save so far has been written. */
- flush(){return this.writing;}
+ async flush({strict=false,engines:wanted=engines}={}){await this.writing;if(strict){const engine=wanted.find(name=>this.failures.has(name));if(engine)throw Error(`金鑰沒有存上（${engine}）：`+storageFailure(this.failures.get(engine)));}}
  close(){this.db?.close();this.db=null;}
  #watch(db){db.onversionchange=()=>{db.close();if(this.db===db)this.db=null;};db.onclose=()=>{if(this.db===db)this.db=null;};}
  // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.

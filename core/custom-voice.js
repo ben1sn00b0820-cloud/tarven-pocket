@@ -1,0 +1,541 @@
+// 自己的介面: a speech service the user runs or has (GPT-SoVITS, CosyVoice, IndexTTS…, or any HTTP text-to-speech),
+// told by templates instead of written into the plugin. The address, the request body (JSON) and the headers say where
+// each thing goes: {{text}} the line, {{lang}} its language (zh, ja, en, ko, yue…), {{emotion}} its 情緒, {{voice}} the
+// voice (an ID, or a reference audio's path on the machine that runs the service), {{ref_text}} {{ref_lang}} what is
+// said in the reference audio and in which language, {{ref_audio}} {{ref_audio_base64}} the reference audio uploaded
+// here, {{key}} the key, {{id}} a new id for each line (the same one when that line is sent again: an Idempotency-Key).
+// The body is sent as JSON, as a form or as multipart. The answer is found out from what comes back: the audio itself,
+// raw PCM, or JSON with a link to it or the audio in base64; a Gradio app's answer comes in two steps. The voices are the
+// user's own list (parameters.js, 自己的介面 → 音色). core/custom-detect.js works all this out from the service.
+import {proxyAddress} from './proxy-url.js';
+import {languageCode} from './languages.js';
+import {pick} from './music.js';
+import {audioKind} from './audio-bytes.js';
+
+const tidy = o => JSON.stringify(o, null, 2);
+/** A format with what it does not say cleared, so nothing of the one used before is left behind. */
+export const catalogDefaults = {cloudModel:'', modelChoices:'', modelUrl:'', modelCatalog:'', voiceCatalog:''};
+const format = (service, base, more) => ({...catalogDefaults, service, method: 'POST', answer: 'audio', path: '', headers: '', before: '', body: '', bodyType: 'json', pcmRate: 24000, langMap: '', listUrl: '', listPath: '', url: base, ...more});
+/**
+ * One-click formats of services people run: only the user's own address goes in. Which paths a service has tells them
+ * apart (core/custom-detect.js): paths, when it publishes them; probe, a path that answers in a way only it does.
+ * detect: there is nothing to fill by hand, the address has to be read (a Gradio app's inputs differ by version).
+ */
+export const CUSTOM_TEMPLATES = Object.freeze([
+  {id:'heygen', short:'HeyGen', name:'HeyGen Voice', origin:'https://api.heygen.com', hosts:['platform.heygen.com','api.heygen.com'],
+    note:'填寫 HeyGen API Key，可以從公共音色庫選擇音色。', fill:base=>format('HeyGen Voice',base+'/v3/models/audio/tts',{
+      headers:'X-Api-Key: {{key}}', body:tidy({model:'{{model}}',voice_id:'{{voice}}',text:'{{text}}'}),
+      cloudModel:'heygen-voice-1-turbo-free',modelChoices:'heygen-voice-1-turbo-free\nheygen-voice-1-turbo\nheygen-voice-1',
+      listUrl:base+'/v3/models/audio/voices?type=public&limit=50', listPath:'data',
+      voiceCatalog:tidy({id:'voice_id',name:'name',language:'language',search:'query',cursor:'token',next:'next_token',filter:{status:'ACTIVE'}})})},
+  {id:'eleven-cloud',short:'ElevenLabs',name:'ElevenLabs',origin:'https://api.elevenlabs.io',hosts:['api.elevenlabs.io'],
+    note:'填寫 ElevenLabs API Key，讀取有文字轉語音能力的模型和賬戶音色。',fill:base=>format('ElevenLabs',base+'/v1/text-to-speech/{{voice}}',{
+      headers:'xi-api-key: {{key}}',body:tidy({model_id:'{{model}}',text:'{{text}}'}),cloudModel:'eleven_multilingual_v2',
+      modelUrl:base+'/v1/models',modelCatalog:tidy({id:'model_id',name:'name',filter:{can_do_text_to_speech:true}}),
+      listUrl:base+'/v2/voices?page_size=100',listPath:'voices',
+      voiceCatalog:tidy({id:'voice_id',name:'name',language:'labels.language',search:'search',cursor:'next_page_token',next:'next_page_token'})})},
+  {id:'fish-cloud',short:'Fish Audio 雲端',name:'Fish Audio 雲端 API',origin:'https://api.fish.audio',hosts:['api.fish.audio'],
+    note:'使用 Fish API Key。選擇相容介面列出的語音模型。',fill:base=>format('Fish Audio 雲端 API',base+'/compat/v1/audio/speech',{
+      body:tidy({model:'{{model}}',input:'{{text}}',voice:'{{voice}}',response_format:'mp3'}),cloudModel:'fish-audio/s2.1-pro',
+      modelUrl:base+'/compat/v1/models',modelCatalog:tidy({path:'data',id:'id'}),
+      listUrl:base+'/model?page_size=50',listPath:'items',voiceCatalog:tidy({id:'_id',name:'title',language:'languages',search:'title',page:'page_number',pageSize:50})})},
+  {id: 'gpt-sovits', name: 'GPT-SoVITS（api_v2）', short: 'GPT-SoVITS', port: 9880, example: 'http://127.0.0.1:9880', paths: ['/set_gpt_weights'],
+    note: '在 GPT-SoVITS 資料夾裡執行 api_v2.py（預設埠 9880）。音色的「參考音訊」填參考音訊在那臺電腦上的路徑，再填參考文本和參考語言。它不帶跨域許可，要開酒館轉發。',
+    fill: base => format('GPT-SoVITS（api_v2）', base + '/tts', {before: `${base}/set_gpt_weights?weights_path={{model1}}\n${base}/set_sovits_weights?weights_path={{model2}}`,
+      body: tidy({text: '{{text}}', text_lang: '{{lang}}', ref_audio_path: '{{voice}}', prompt_text: '{{ref_text}}', prompt_lang: '{{ref_lang}}', text_split_method: 'cut5', media_type: 'wav', streaming_mode: false})})},
+  // The format many speech relays speak (OpenAI's /v1/audio/speech): the voice is a name the service knows.
+  {id: 'openai', name: 'OpenAI 格式（/v1/audio/speech）', short: 'OpenAI 格式', origin:'https://api.openai.com',hosts:['api.openai.com'], example: 'https://你的服務地址', paths: ['/v1/audio/speech', '/audio/speech'],
+    note: '很多語音中轉站和公益站用這個格式：音色是站上角色的名字。填站給的地址（/v1 前面那部分），金鑰填在上面。站能列出角色的話，再填「音色列表地址」。預設模型按站的說明填寫。',
+    fill: base => format('OpenAI 格式', base + '/v1/audio/speech', {cloudModel:'tts-1', modelUrl:base+'/v1/models', modelCatalog:tidy({path:'data',id:'id',speechOnly:true}), body: tidy({model: '{{model}}', input: '{{text}}', voice: '{{voice}}'})})},
+  {id: 'gpt-sovits-v1', name: 'GPT-SoVITS（舊版 api.py）', short: 'GPT-SoVITS 舊版', port: 9880, example: 'http://127.0.0.1:9880', paths: ['/change_refer'],
+    note: '執行 api.py 時用這個；新的 api_v2.py 用上面那個。音色的「參考音訊」填那臺電腦上的路徑，再填參考文本和參考語言。',
+    fill: base => format('GPT-SoVITS（舊版 api.py）', base + '/', {before: `${base}/set_model?gpt_model_path={{model1}}&sovits_model_path={{model2}}`,
+      body: tidy({refer_wav_path: '{{voice}}', prompt_text: '{{ref_text}}', prompt_language: '{{ref_lang}}', text: '{{text}}', text_language: '{{lang}}'})})},
+  {id: 'gsvi', name: 'GSVI（GPT-SoVITS-Inference）', short: 'GSVI', port: 5000, example: 'http://127.0.0.1:5000', paths: ['/character_list'], probe: '/character_list',
+    note: '預設埠 5000。音色就是它「character_list」裡的角色，角色 App 裡能直接選。',
+    fill: base => format('GSVI', `${base}/tts?character={{voice}}&text={{text}}&text_language={{lang}}&format=wav&stream=false`, {method: 'GET', listUrl: base + '/character_list'})},
+  {id: 'fish', name: 'Fish Speech（本地）', short: 'Fish Speech', port: 8080, example: 'http://127.0.0.1:8080', paths: ['/v1/references/list'], probe: '/v1/references/list?format=json',
+    note: '執行 tools/api_server.py（預設埠 8080）。音色是服務裡存好的參考（reference_id），角色 App 裡能直接選。想直接上傳參考音訊，用「Fish Speech · 上傳」。',
+    fill: base => format('Fish Speech', base + '/v1/tts', {body: tidy({text: '{{text}}', reference_id: '{{voice}}', format: 'wav', normalize: true, streaming: false}), listUrl: base + '/v1/references/list?format=json', listPath: 'reference_ids'})},
+  {id: 'fish-upload', name: 'Fish Speech · 上傳參考音訊', short: 'Fish Speech · 上傳', port: 8080, example: 'http://127.0.0.1:8080',
+    note: '不用在服務裡存參考：在「音色」裡上傳一段參考音訊，寫上它說了什麼。',
+    fill: base => format('Fish Speech · 上傳參考音訊', base + '/v1/tts', {body: tidy({text: '{{text}}', references: [{audio: '{{ref_audio_base64}}', text: '{{ref_text}}'}], format: 'wav', normalize: true, streaming: false})})},
+  {id: 'cosyvoice', name: 'CosyVoice（官方 FastAPI）', short: 'CosyVoice', port: 50000, example: 'http://127.0.0.1:50000', paths: ['/inference_zero_shot'],
+    note: '執行 runtime/python/fastapi/server.py（預設埠 50000）。在「音色」裡上傳一段參考音訊，寫上它說了什麼。CosyVoice 1 是 22050 取樣率，聲音又快又尖時到進階設定裡改。',
+    fill: base => format('CosyVoice', base + '/inference_zero_shot', {bodyType: 'multipart', body: tidy({tts_text: '{{text}}', prompt_text: '{{ref_text}}', prompt_wav: '{{ref_audio}}'})})},
+  {id: 'cosyvoice-sft', name: 'CosyVoice · 預置音色', short: 'CosyVoice · 預置', port: 50000, example: 'http://127.0.0.1:50000',
+    note: '只有 SFT 模型（比如 CosyVoice-300M-SFT）有預置音色：音色填「中文女」這樣的名字。',
+    fill: base => format('CosyVoice · 預置音色', base + '/inference_sft', {bodyType: 'form', pcmRate: 22050, body: tidy({tts_text: '{{text}}', spk_id: '{{voice}}'})})},
+  {id: 'cosyvoice-api', name: 'cosyvoice-api（pyVideoTrans 用的那個）', short: 'cosyvoice-api', port: 9233, example: 'http://127.0.0.1:9233',
+    note: '預設埠 9233。音色填「中文女」這樣的名字，或者參考音訊在那臺電腦上的路徑。它不帶跨域許可，要開酒館轉發。',
+    fill: base => format('cosyvoice-api', base + '/v1/audio/speech', {body: tidy({input: '{{text}}', voice: '{{voice}}', speed: 1})})},
+  {id: 'indextts', name: 'IndexTTS（網頁介面）', short: 'IndexTTS', port: 7860, example: 'http://127.0.0.1:7860', detect: true,
+    note: '執行 webui.py（預設埠 7860），填它的網頁地址就行，外掛會讀它的介面。在「音色」裡上傳一段參考音訊。'},
+  {id: 'index-vllm', name: 'IndexTTS-vLLM', short: 'IndexTTS-vLLM', port: 6006, example: 'http://127.0.0.1:6006', paths: ['/tts_url'],
+    note: '執行 api_server.py（預設埠 6006）。音色是它 assets/speaker.json 裡的角色，角色 App 裡能直接選。',
+    fill: base => format('IndexTTS-vLLM', base + '/tts', {body: tidy({text: '{{text}}', character: '{{voice}}'}), listUrl: base + '/audio/voices'})},
+  {id: 'chattts-ui', name: 'ChatTTS-ui', short: 'ChatTTS-ui', port: 9966, example: 'http://127.0.0.1:9966',
+    note: '預設埠 9966。音色填數字種子（比如 2222）或存好的音色檔名。它不帶跨域許可，要開酒館轉發。',
+    fill: base => format('ChatTTS-ui', `${base}/tts?text={{text}}&voice={{voice}}&wav=1`, {method: 'GET'})},
+  {id: 'kokoro', name: 'Kokoro-FastAPI', short: 'Kokoro', port: 8880, example: 'http://127.0.0.1:8880',
+    note: '預設埠 8880。音色從角色 App 直接選（中文音色是 zf_、zm_ 開頭的）。',
+    fill: base => format('Kokoro-FastAPI', base + '/v1/audio/speech', {body: tidy({model: 'kokoro', input: '{{text}}', voice: '{{voice}}', response_format: 'mp3', stream: false}), listUrl: base + '/v1/audio/voices', listPath: 'voices'})},
+  {id: 'edge-tts', name: 'openai-edge-tts', short: 'Edge TTS', port: 5050, example: 'http://127.0.0.1:5050',
+    note: '預設埠 5050，金鑰是啟動時設的 API_KEY。音色填 zh-CN-XiaoxiaoNeural 這樣的名字。它不帶跨域許可，要開酒館轉發。',
+    fill: base => format('openai-edge-tts', base + '/v1/audio/speech', {body: tidy({input: '{{text}}', voice: '{{voice}}', response_format: 'mp3', speed: 1}), listUrl: base + '/v1/audio/voices', listPath: 'voices'})},
+  {id: 'xtts', name: 'XTTS（xtts-api-server）', short: 'XTTS', port: 8020, example: 'http://127.0.0.1:8020', paths: ['/tts_to_audio/'],
+    note: '預設埠 8020。音色是它 speakers 資料夾裡的聲音，角色 App 裡能直接選。',
+    fill: base => format('XTTS', base + '/tts_to_audio/', {langMap: 'zh=zh-cn', body: tidy({text: '{{text}}', speaker_wav: '{{voice}}', language: '{{lang}}'}), listUrl: base + '/speakers'})},
+  {id: 'alltalk', name: 'AllTalk', short: 'AllTalk', port: 7851, example: 'http://127.0.0.1:7851', paths: ['/api/tts-generate'], probe: '/api/voices',
+    note: '預設埠 7851。音色從角色 App 直接選。',
+    fill: base => format('AllTalk', base + '/api/tts-generate', {bodyType: 'form', langMap: 'zh=zh-cn', listUrl: base + '/api/voices', listPath: 'voices',
+      body: tidy({text_input: '{{text}}', text_filtering: 'standard', character_voice_gen: '{{voice}}', narrator_enabled: 'false', narrator_voice_gen: '', text_not_inside: 'character', language: '{{lang}}', output_file_name: 'st_output', output_file_timestamp: 'true', autoplay: 'false', autoplay_volume: '0.8'})})},
+  {id: 'vits-simple', name: 'vits-simple-api', short: 'vits-simple-api', port: 23456, example: 'http://127.0.0.1:23456', paths: ['/voice/speakers'], probe: '/voice/speakers',
+    note: '預設埠 23456。音色是角色的數字 ID，角色 App 裡能直接選。',
+    fill: base => format('vits-simple-api', `${base}/voice/vits?text={{text}}&id={{voice}}&lang={{lang}}&format=wav`, {method: 'GET', listUrl: base + '/voice/speakers', listPath: 'VITS'})},
+  {id: 'style-bert-vits2', name: 'Style-Bert-VITS2', short: 'Style-Bert-VITS2', port: 5000, example: 'http://127.0.0.1:5000', paths: ['/models/info'],
+    note: '執行 server_fastapi.py。音色是模型裡說話人的名字，角色 App 裡能直接選。',
+    fill: base => format('Style-Bert-VITS2', `${base}/voice?text={{text}}&speaker_name={{voice}}&language={{lang}}`, {method: 'GET', langMap: 'zh=ZH\nja=JP\nen=EN', listUrl: base + '/models/info'})},
+  {id: 'chatterbox', name: 'Chatterbox-TTS-Server', short: 'Chatterbox', port: 8004, example: 'http://127.0.0.1:8004', paths: ['/get_predefined_voices'],
+    note: '預設埠 8004。音色是它聲音資料夾裡的檔名，角色 App 裡能直接選。',
+    fill: base => format('Chatterbox', base + '/v1/audio/speech', {body: tidy({model: 'chatterbox', input: '{{text}}', voice: '{{voice}}', response_format: 'wav'}), listUrl: base + '/v1/audio/voices', listPath: 'voices'})},
+  {id: 'gradio', name: '其他網頁介面（Gradio）', short: '其他網頁介面', port: 7860, example: 'http://127.0.0.1:7860', detect: true,
+    note: 'F5-TTS 這類只有網頁介面的服務：填網頁地址，外掛會讀它的介面，認出哪個框放臺詞、哪個放參考音訊。認不全的到進階設定裡補。'},
+  {id: 'siliconflow', name: '矽基流動', short: '矽基流動', fixed: 'https://api.siliconflow.cn', example: 'https://api.siliconflow.cn',
+    note: '不用自己跑服務，在上面填矽基流動的金鑰。音色是 alex、anna 這幾個系統音色，以及你上傳過的音色。',
+    voices: ['alex', 'benjamin', 'charles', 'david', 'anna', 'bella', 'claire', 'diana'].map(name => ({name, voice: 'FunAudioLLM/CosyVoice2-0.5B:' + name})),
+    fill: base => format('矽基流動', base + '/v1/audio/speech', {body: tidy({model: 'FunAudioLLM/CosyVoice2-0.5B', input: '{{text}}', voice: '{{voice}}', response_format: 'mp3', stream: false}), listUrl: base + '/v1/audio/voice/list'})},
+]);
+
+const SLOT = /\{\{\s*(text|lang|emotion|voice|ref_text|ref_lang|model|model1|model2)\s*\}\}/g;
+const KEY_SLOT = /\{\{\s*key\s*\}\}/g, ID_SLOT = /\{\{\s*id\s*\}\}/g;
+const FILE_SLOT = /\{\{\s*ref_audio\s*\}\}/g, BASE64_SLOT = /\{\{\s*ref_audio_base64\s*\}\}/g, REF_SLOT = /\{\{\s*ref_audio(?:_base64)?\s*\}\}/, ONLY_FILE = /^\s*\{\{\s*ref_audio\s*\}\}\s*$/;
+/** Which slots these settings use: what they do not use is not asked for. */
+export function customSlots(p) {
+  const used = new Set();
+  for (const m of [p.url, p.method === 'GET' ? '' : p.body, p.before, p.headers].join('\n').matchAll(/\{\{\s*(\w+)\s*\}\}/g)) used.add(m[1]);
+  return used;
+}
+/** 語言寫法: a service that writes its languages its own way (zh=zh-cn, one per line). */
+function ownLanguage(map, code) {
+  for (const line of String(map || '').split('\n')) { const m = line.match(/^\s*([^=\s]+)\s*=\s*(\S.*?)\s*$/); if (m && m[1].toLowerCase() === code) return m[2]; }
+  return code;
+}
+/** A language as the short code these services take: 日語 → ja, 粵語 → yue; '' when unknown. */
+export function shortLanguage(value) {
+  const raw = String(value ?? '').trim(), code = languageCode(raw).split('-')[0];
+  return code || (/粵|cantonese|yue/i.test(raw) ? 'yue' : '');
+}
+/** What goes into the slots for a line said by a role. */
+export function customValues(c, route, line) {
+  const name = String(route.voice || '').trim(), row = (c.params.voices || []).find(r => String(r.name || '').trim() === name);
+  const code = shortLanguage(route.language) || 'zh', lang = ownLanguage(c.params.langMap, code);
+  const usesRoleModel = !route.customModelSet || route.customModelSet === customSetOf(c, route.model);
+  const model = String((usesRoleModel && route.customModel) || c.params.cloudModel || '').trim();
+  return {model, text: String(line.text || ''), lang, emotion: String(line.emotion || ''), voice: row ? String(row.voice || '').trim() || name : name,
+    ref_text: row ? String(row.ref_text || '') : '', ref_lang: row && shortLanguage(row.ref_lang) ? ownLanguage(c.params.langMap, shortLanguage(row.ref_lang)) : lang,
+    model1: row ? String(row.model1 || '').trim() : '', model2: row ? String(row.model2 || '').trim() : ''};
+}
+const jsonText = value => JSON.stringify(String(value)).slice(1, -1);
+const fill = (template, values, as) => String(template || '').replace(SLOT, (m, key) => as(values[key] ?? ''));
+
+/** The request for a line (the key is put in only when it is sent, so it never reaches the cache key or the preview). */
+export function buildCustomRequest(c, route, line) {
+  const p = c.params, url = String(p.url || '').trim();
+  if (!proxyAddress(url) && !/^https?:\/\/[^\s/]+/i.test(url)) throw Error('自己的介面：先在引擎 App 裡填好介面地址（http:// 或 https:// 開頭）');
+  const values = customValues(c, route, line), method = p.method === 'GET' ? 'GET' : 'POST', template = url + (method === 'POST' ? p.body : '');
+  if (/\{\{\s*voice\s*\}\}/.test(template) && !values.voice) throw Error('請先選擇角色音色');
+  if (customSlots(p).has('model') && !values.model) throw Error('請先填寫介面預設模型，或給角色選擇模型');
+  if (/[\r\n{}]/.test(values.model)) throw Error('模型 ID 不能包含換行或花括號');
+  // A reference audio uploaded here goes in when it is sent; its id tells a line said with another one from this.
+  let refFile = '';
+  if (REF_SLOT.test(template)) {
+    const name = String(route.voice || '').trim();
+    if (!name) throw Error('請先選擇角色音色');
+    refFile = String((p.voices || []).find(r => String(r.name || '').trim() === name)?.ref_file || '');
+    if (!refFile) throw Error(`這個介面要參考音訊：在引擎 App「自己的介面」的音色裡，給「${name}」上傳一段`);
+  }
+  let body;
+  if (method === 'POST' && String(p.body || '').trim()) {
+    try { body = JSON.parse(fill(p.body, values, jsonText)); } catch { throw Error('自己的介面：請求體不是有效的 JSON，檢查一下引號和逗號'); }
+  }
+  // 換模型: the addresses that load this voice's model (a line whose model slot is empty is left out).
+  const before = String(p.before || '').split('\n').map(l => l.trim()).filter(l => proxyAddress(l) || /^https?:\/\//i.test(l))
+    .filter(l => [...l.matchAll(SLOT)].every(([, key]) => !/^model/.test(key) || values[key])).map(l => fill(l, values, encodeURIComponent));
+  return {engine: 'custom', url: fill(url, values, encodeURIComponent), method, ...(body !== undefined ? {body} : {}), headers: String(p.headers || '').replace(/\{\{\s*model\s*\}\}/g,()=>values.model), before,
+    answer: ['url', 'base64', 'gradio'].includes(p.answer) ? p.answer : 'audio', path: String(p.path || '').trim(), format: 'auto',
+    ...(['form', 'multipart'].includes(p.bodyType) ? {bodyType: p.bodyType} : {}), ...(refFile ? {refFile} : {}), ...(Number(p.pcmRate) && Number(p.pcmRate) !== 24000 ? {pcmRate: Number(p.pcmRate)} : {})};
+}
+
+/** Every string under a value, changed. */
+const eachText = (value, change) => typeof value === 'string' ? change(value) : Array.isArray(value) ? value.map(v => eachText(v, change)) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, eachText(v, change)])) : value;
+const formText = value => value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+/** base64 (with or without its data: head) as bytes. */
+export function bytesOf(text) {
+  let bin;
+  try { bin = atob(String(text).replace(/^data:[^;,]*;base64,/, '').replace(/\s+/g, '')); } catch { throw Error('自己的介面：回答裡的 base64 音訊讀不出來'); }
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+/** The reference audio as a file, for a form or an upload. */
+export function referenceFile(audio) { const bytes = bytesOf(audio); return new File([bytes], 'reference.' + (audioKind(bytes) || 'wav'), {type: audioType(bytes)}); }
+
+/**
+ * fetch() arguments for a request, with the key in. audio: the reference audio (base64), when the request has one;
+ * uploaded: where a Gradio app keeps it after it was uploaded there; id: what {{id}} becomes (a new one, unless this
+ * line is being sent again).
+ */
+export function customInit(request, key = '', {audio = '', uploaded = '', id = crypto.randomUUID()} = {}) {
+  const headers = {}, stamp = text => text.replace(ID_SLOT, id).replace(KEY_SLOT, key);
+  for (const line of request.headers.split('\n')) {
+    const m = line.match(/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.*)$/);
+    if (m) headers[m[1]] = stamp(m[2].replace(KEY_SLOT, key)).trim();
+  }
+  if (key && !/\{\{\s*key\s*\}\}/.test([request.headers, request.url, JSON.stringify(request.body)].join('\n')) && !Object.keys(headers).some(h => h.toLowerCase() === 'authorization')) headers.Authorization = 'Bearer ' + key;
+  const init = {method: request.method, headers};
+  if (request.method === 'POST' && request.body !== undefined) {
+    const named = Object.keys(headers).find(h => h.toLowerCase() === 'content-type');
+    if (request.bodyType === 'form' || request.bodyType === 'multipart') {
+      // The browser writes the head of these itself (a multipart one with its boundary).
+      if (named) delete headers[named];
+      const flat = Object.entries(request.body && typeof request.body === 'object' ? request.body : {});
+      if (request.bodyType === 'form') { init.body = new URLSearchParams(flat.map(([k, v]) => [k, stamp(formText(v))])); }
+      else {
+        const form = new FormData();
+        for (const [k, v] of flat) { if (audio && typeof v === 'string' && ONLY_FILE.test(v)) form.append(k, referenceFile(audio)); else form.append(k, stamp(formText(v))); }
+        init.body = form;
+      }
+    } else {
+      init.body = JSON.stringify(eachText(request.body, text => stamp(request.refFile ? text.replace(BASE64_SLOT, audio).replace(FILE_SLOT, uploaded) : text)));
+      if (!named) headers['Content-Type'] = 'application/json';
+    }
+  }
+  return {url: stamp(request.url.replace(KEY_SLOT, encodeURIComponent(key))), init};
+}
+
+/** The audio's type from its first bytes (services often say application/octet-stream). */
+export function audioType(bytes, said = '') {
+  const b = bytes, ascii = (at, n) => String.fromCharCode(...b.slice(at, at + n));
+  if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') return 'audio/wav';
+  if (b.length >= 4 && ascii(0, 4) === 'OggS') return 'audio/ogg';
+  if (b.length >= 4 && ascii(0, 4) === 'fLaC') return 'audio/flac';
+  if (b.length >= 3 && (ascii(0, 3) === 'ID3' || b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+  if (b.length >= 8 && ascii(4, 4) === 'ftyp') return 'audio/mp4';
+  if (audioKind(b) === 'webm') return 'audio/webm';
+  return /^audio\//i.test(said) ? said.split(';')[0] : 'audio/wav';
+}
+const fromBase64 = bytesOf;
+const decode = bytes => new TextDecoder().decode(bytes);
+/** What a service said when it refused, in a line: FastAPI's detail (what is missing), or its own message. */
+export function serviceSaid(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  let json;
+  try { json = JSON.parse(raw); } catch { return /^<(!doctype|html)/i.test(raw) ? (raw.match(/<title[^>]*>([^<]*)/i)?.[1] || '一個網頁').trim().slice(0, 80) : raw.replace(/\s+/g, ' ').slice(0, 200); }
+  if (typeof json === 'string') return json.slice(0, 200);
+  const said = v => typeof v === 'string' ? v : '';
+  if (Array.isArray(json?.detail)) {
+    const parts = json.detail.map(d => [Array.isArray(d?.loc) ? d.loc.filter(x => x !== 'body' && x !== 'query').join('.') : '', said(d?.msg)].filter(Boolean).join('：')).filter(Boolean);
+    if (parts.length) return parts.join('；').slice(0, 200);
+  }
+  const message = [json?.detail, json?.message, json?.msg, json?.error?.message, json?.error, json?.Exception].map(said).filter(Boolean);
+  // A message and what caused it, when there is both.
+  return (message.length ? [...new Set(message)].slice(0, 2).join('：') : raw.replace(/\s+/g, ' ')).slice(0, 200);
+}
+const LINK_KEYS = /^(audio[_-]?url|url|output[_-]?file[_-]?url|file[_-]?url|download[_-]?url|audio[_-]?path|audio[_-]?file|audio|file|path|output|result|data)$/i;
+const BASE64_KEYS = /^(audio|audio[_-]?base64|audio[_-]?data|audio[_-]?content|b64[_-]?json|base64|wav|mp3|output|result|data)$/i;
+const looksLink = text => /^https?:\/\/\S+$/i.test(text) || /^\.{0,2}\/\S+\.(wav|mp3|ogg|flac|m4a|opus|aac)(\?\S*)?$/i.test(text);
+const looksBase64 = text => /^data:audio\//i.test(text) || (text.length > 200 && /^[A-Za-z0-9+/=\s]+$/.test(text.slice(0, 2000)));
+/** Where the audio is in an answer no one said the shape of: {link} or {base64}, nearest the top. */
+export function findAudio(json) {
+  let level = [json];
+  for (let depth = 0; depth < 5 && level.length; depth++) {
+    const next = [];
+    for (const item of level) {
+      const entries = Array.isArray(item) ? item.slice(0, 8).map((v, i) => [String(i), v]) : item && typeof item === 'object' ? Object.entries(item) : [];
+      for (const [k, v] of entries) {
+        if (typeof v === 'string') {
+          const text = v.trim();
+          if (/^data:audio\//i.test(text) || (BASE64_KEYS.test(k) && looksBase64(text))) return {base64: text};
+          if ((LINK_KEYS.test(k) || Array.isArray(item)) && looksLink(text)) return {link: text};
+        } else if (v && typeof v === 'object') next.push(v);
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+/** The audio an answer of bytes holds, whichever way it came. tools: as in readCustomAnswer. */
+async function audioFrom(bytes, type, request, {load, read, wave}) {
+  if (!bytes.length) throw Error('自己的介面沒有回聲音');
+  const kind = audioKind(bytes);
+  if (kind && !['text', 'gzip', 'zstd'].includes(kind)) return new Blob([bytes], {type: audioType(bytes, type)});
+  // JSON if it says so, or if it reads as that: raw samples may start with any byte.
+  const typedJson = /json/i.test(type), first = bytes[0];
+  if (typedJson || ((first === 0x7b || first === 0x5b) && !/^audio\//i.test(type))) {
+    let json = null;
+    try { json = JSON.parse(decode(bytes)); } catch { /* said below, if it said it was JSON */ }
+    const found = json && findAudio(json);
+    if (found?.base64) { const inner = fromBase64(found.base64); return audioFrom(inner, /^data:([^;,]+)/.exec(found.base64)?.[1] || '', request, {load, read, wave}); }
+    if (found?.link) return fromLink(found.link, request, {load, read});
+    if (json || typedJson) throw Error('自己的介面回的不是音訊（是 ' + (type.split(';')[0] || 'JSON') + '）' + (json ? '：' + serviceSaid(decode(bytes)) : ''));
+  }
+  if (/text\//i.test(type) || kind === 'text') throw Error('自己的介面回的不是音訊（是 ' + (type.split(';')[0] || '文字') + '）：' + serviceSaid(decode(bytes)));
+  // No head at all: raw samples, as CosyVoice sends them. How fast they go is not in them.
+  if (!/^audio\//i.test(type) || /pcm|l16|raw/i.test(type)) return new Blob([wave(bytes.length % 2 ? bytes.subarray(0, bytes.length - 1) : bytes, request.pcmRate || 24000)], {type: 'audio/wav'});
+  return new Blob([bytes], {type: audioType(bytes, type)});
+}
+async function fromLink(value, request, {load, read}) {
+  let link;
+  try { link = new URL(String(value).trim(), new URL(request.url, globalThis.location?.href).href).href; } catch { throw Error('回答裡的音訊連結不是網址'); }
+  const audio = await load(link);
+  if (!audio.ok) throw Error(`音訊連結打不開（HTTP ${audio.status}）`);
+  const bytes = await read(audio);
+  if (!bytes.length) throw Error('音訊連結裡沒有聲音');
+  return new Blob([bytes], {type: audioType(bytes, audio.headers.get('content-type') || '')});
+}
+/** A Gradio app's folder for a call's address: …/gradio_api (Gradio 5) or the address itself (Gradio 4). */
+export const gradioRoot = url => String(url).replace(/\/call\/[^/]+\/?$/, '');
+/** Server-sent events as [{event, data}]. */
+export function readEvents(text) {
+  return String(text).split(/\r?\n\r?\n/).map(block => { let event = '', data = ''; for (const line of block.split(/\r?\n/)) { if (line.startsWith('event:')) event = line.slice(6).trim(); else if (line.startsWith('data:')) data += line.slice(5).trim(); } return {event, data}; }).filter(e => e.event);
+}
+/** The first file in what a Gradio app gave back. */
+function gradioFile(value, depth = 0) {
+  if (!value || depth > 4) return null;
+  if (typeof value === 'string') return /\.(wav|mp3|ogg|flac|m4a|opus)$/i.test(value) ? {path: value} : null;
+  if (Array.isArray(value)) { for (const item of value) { const found = gradioFile(item, depth + 1); if (found) return found; } return null; }
+  if (typeof value !== 'object') return null;
+  if (typeof value.url === 'string' || typeof value.path === 'string' || typeof value.name === 'string' && value.is_file) return {url: value.url, path: value.path || value.name};
+  return gradioFile(value.value, depth + 1);
+}
+/** A Gradio call is two steps: asked, it gives a number; that number's address gives the result when it is done. */
+async function readGradio(response, request, {read, load}) {
+  let first;
+  try { first = JSON.parse(decode(await read(response))); } catch { throw Error('Gradio 沒有回排隊號：檢查進階設定裡的介面地址'); }
+  if (!first?.event_id) throw Error('Gradio 沒有回排隊號：' + serviceSaid(JSON.stringify(first)));
+  const stream = await load(`${request.url.replace(/\/+$/, '')}/${first.event_id}`);
+  if (!stream.ok) throw Error(`Gradio 的結果讀不出來（HTTP ${stream.status}）`);
+  const events = readEvents(decode(await read(stream))), done = events.filter(e => e.event === 'complete').at(-1);
+  if (!done) {
+    const said = events.find(e => e.event === 'error')?.data;
+    throw Error('自己的介面（Gradio）出錯了' + (said && said !== 'null' ? '：' + serviceSaid(said) : '：看看服務窗口裡報了什麼；常見原因是有個框沒填對，到進階設定的請求體裡對一下'));
+  }
+  let data;
+  try { data = JSON.parse(done.data); } catch { throw Error('Gradio 的結果讀不出來'); }
+  const file = gradioFile(data);
+  if (!file) throw Error('Gradio 的結果裡沒有音訊：這個介面可能不是出聲音的那個，到進階設定裡換一個');
+  // Its own link is wrong on some versions (Gradio 4 writes /call/file=…): where it keeps the file says the same.
+  const kept = file.path && !/^https?:/i.test(file.path) ? `${gradioRoot(request.url)}/file=${encodeURIComponent(file.path)}` : '';
+  if (kept) { try { return await fromLink(kept, request, {read, load}); } catch (error) { if (!file.url) throw error; } }
+  return fromLink(file.url, request, {read, load});
+}
+
+// What services shaped like OpenAI's put in error.code, in plain words (OpenAI's own, and ones speech services use).
+const CODES = {invalid_api_key: '金鑰不對、過期了或者被撤銷了', insufficient_quota: '額度用完了', quota_exhausted: '額度用完了',
+  rate_limit_exceeded: '請求太頻繁了', concurrent_limit: '上一句還沒合成完，同時只能合成一句', queue_full: '服務那邊排隊滿了，過一會兒再試',
+  input_too_long: '這句太長了', empty_input: '臺詞是空的', voice_required: '沒有填音色', voice_not_found: '沒有這個音色，或者它還沒公開',
+  unsupported_format: '不支援這個音訊格式', cancelled: '這句在服務那邊被取消了', timeout: '合成太久，服務那邊不等了'};
+/** A refusal as an error: the status, what the service said (in plain words when its code is known), and its code. */
+export async function refusal(response) {
+  const text = await response.text().catch(() => ''), said = serviceSaid(text);
+  let code = '';
+  try { const json = JSON.parse(text); code = [json?.error?.code, json?.code].find(c => typeof c === 'string') || ''; } catch { /* not JSON */ }
+  const plain = Object.hasOwn(CODES, code) ? CODES[code] : '', words = plain ? plain + (said ? `（${said}）` : '') : said;
+  return Object.assign(Error(`自己的介面回答 HTTP ${response.status}${words ? '：' + words : ''}`), {status: response.status, ...(code ? {code} : {})});
+}
+/** Whether a request carries {{id}}: then it may be sent again with the same one. */
+export const usesId = request => /\{\{\s*id\s*\}\}/.test([request.url, request.headers, JSON.stringify(request.body ?? '')].join('\n'));
+
+/**
+ * The audio from an answer. read(response) → Uint8Array (size-limited); load(url) → a Response for a link the answer
+ * gave; wave(bytes, rate) → raw samples as a WAV.
+ */
+export async function readCustomAnswer(response, request, {read, load, wave}) {
+  if (!response.ok) throw await refusal(response);
+  const type = response.headers.get('content-type') || '';
+  if (request.answer === 'gradio') return readGradio(response, request, {read, load});
+  if (request.answer === 'audio') return audioFrom(await read(response), type, request, {load, read, wave});
+  let json;
+  try { json = JSON.parse(decode(await read(response))); } catch { throw Error('自己的介面回的不是 JSON：檢查「回答是什麼」'); }
+  const value = request.path ? pick(json, request.path) : json;
+  if (typeof value !== 'string' || !value.trim()) throw Error(`回答的「${request.path || '（沒填位置）'}」裡沒有${request.answer === 'url' ? '音訊連結' : '音訊'}：檢查「在 JSON 的哪裡」`);
+  if (request.answer === 'base64') {
+    const bytes = fromBase64(value), said = value.match(/^data:([^;,]+)/)?.[1] || '';
+    if (!bytes.length) throw Error('自己的介面沒有回聲音');
+    return new Blob([bytes], {type: audioType(bytes, said)});
+  }
+  return fromLink(value, request, {read, load});
+}
+
+// ---------- 幾套介面 ----------
+// 自己的介面 keeps several sets ({id, name, params}): a GPT-SoVITS here, a 公益站 there. The one in use is also
+// connection.params, which is what the card and older pages change (it wins when they differ). A role may name its own
+// set (route.model; '' follows the one in use). Each set has its own key, by id (core/backend.js).
+export function officialSpeechService(address) {
+  let host;
+  try { host=new URL(address).hostname; } catch { return null; }
+  return CUSTOM_TEMPLATES.find(template=>template.hosts?.includes(host)) || null;
+}
+
+export function catalogOptions(raw) {
+  if (!String(raw || '').trim()) return {};
+  try {
+    const value=JSON.parse(raw);
+    if (value && typeof value==='object' && !Array.isArray(value)) return value;
+  } catch { /* use the same field-specific message for malformed JSON */ }
+  throw Error('目錄欄位對映需要填寫 JSON 物件');
+}
+
+export function catalogPage(json, path, options, query) {
+  const source=pick(json,path || options.path);
+  if (!Array.isArray(source) && (options.id || ((path || options.path) && (!source || typeof source !== 'object')))) throw Error('目錄列表路徑沒有指向陣列，請檢查欄位對映');
+  const rows=Array.isArray(source)?source:[];
+  const matches=row=>Object.entries(options.filter || {}).every(([key,value])=>pick(row,key)===value);
+  const mapped=options.id ? rows.filter(matches).map(row=>{
+    const id=pick(row,options.id), name=options.name && pick(row,options.name);
+    const language=options.language && pick(row,options.language);
+    return {id:typeof id==='string'||typeof id==='number'?String(id):'',name:String(name || id || ''),
+      info:Array.isArray(language)?language.join(' / '):String(language || '')};
+  }).filter(row=>row.id && (!options.speechOnly || /tts|speech|voice|kokoro|sovits|cosy|fish|moss/i.test(row.id))) : readVoiceList(json,path || options.path);
+  const token=options.next ? String(pick(json,options.next) ?? '') : '';
+  const more=options.cursor ? !!token && token!==query.token && json?.has_more!==false
+    : !!options.page && rows.length>=Number(options.pageSize || 50);
+  return {voices:mapped,more,token};
+}
+
+export const CUSTOM_DEFAULT = 'default', CUSTOM_SETS_MAX = 20;
+const SET_ID = /^[\w-]{1,64}$/;
+const setName = (params, i) => String(params?.service || '').trim().slice(0, 40) || `介面 ${i + 1}`;
+/** The sets of a connection, repaired: settings from before them become one set, 'default'. {active, presets}. */
+export function normalizeCustomSets(connection, defaults = {}) {
+  const value = connection?.configs, rows = Array.isArray(value?.presets) && value.presets.length ? value.presets : [{id: CUSTOM_DEFAULT, params: connection?.params}];
+  const ids = new Set(), presets = [];
+  for (const row of rows.slice(0, CUSTOM_SETS_MAX)) {
+    if (!row || typeof row !== 'object') continue;
+    let id = String(row.id || '');
+    if (!SET_ID.test(id) || ids.has(id)) id = crypto.randomUUID();
+    ids.add(id);
+    const params = {...defaults, ...(row.params && typeof row.params === 'object' && !Array.isArray(row.params) ? structuredClone(row.params) : {})};
+    presets.push({id, name: String(row.name || '').trim().slice(0, 40) || setName(params, presets.length), params});
+  }
+  if (!presets.length) presets.push({id: CUSTOM_DEFAULT, name: setName(connection?.params, 0), params: {...defaults}});
+  const active = presets.some(p => p.id === value?.active) ? value.active : presets[0].id;
+  presets.find(p => p.id === active).params = structuredClone({...defaults, ...connection?.params});
+  return {active, presets};
+}
+/** The set a role's lines go to: its own (route.model) when it is there, else the one in use. */
+export const customSetOf = (connection, model) => connection?.configs?.presets?.some(p => p.id === model) ? model : connection?.configs?.active || CUSTOM_DEFAULT;
+/** A set's params (the one in use: connection.params). */
+export function customParams(connection, id) {
+  const sets = connection?.configs;
+  if (!sets?.presets || !id || id === sets.active) return connection?.params;
+  return sets.presets.find(p => p.id === id)?.params || connection?.params;
+}
+
+/** A voice ID typed as the address of the voice's page (公益站 libraries): its last part. Anything else, or a link to
+ *  a file (an audio a service fetches), stays as it is. */
+export function voiceFromLink(value) {
+  const text = String(value ?? '').trim();
+  if (!/^https?:\/\/\S+$/i.test(text)) return value;
+  let last = '';
+  try { last = new URL(text).pathname.split('/').filter(Boolean).pop() || ''; } catch { return value; }
+  if (!last || /\.\w{2,5}$/.test(last)) return value;
+  try { return decodeURIComponent(last); } catch { return last; }
+}
+
+/** The voices of the list, for picking one for a role. */
+export function customVoices(c) {
+  return (c.params.voices || []).filter(r => String(r.name || '').trim()).map(r => ({id: String(r.name).trim(), name: String(r.name).trim() + (r.voice ? ' · ' + String(r.voice).split(/[\\/]/).pop().slice(0, 40) : r.ref_file ? ' · 上傳的參考音訊' : '')}));
+}
+
+// ---------- 從資料夾匯入 ----------
+const AUDIO_FILE = /\.(wav|mp3|flac|ogg|m4a)$/i;
+const LANGUAGE_DIRS = {chinese: 'zh', zh: 'zh', 中文: 'zh', japanese: 'ja', ja: 'ja', 日語: 'ja', 日文: 'ja', english: 'en', en: 'en', 英語: 'en', korean: 'ko', ko: 'ko', 韓語: 'ko', cantonese: 'yue', yue: 'yue', 粵語: 'yue'};
+/** What a reference audio says, from its file name: 「default_今日は.wav」→「今日は」 (an emotion before _ is left out). */
+export function spokenOf(file) {
+  const base = String(file).split(/[\\/]/).pop().replace(AUDIO_FILE, '').replace(/[​-‏⁠﻿]/g, '').trim();
+  const m = base.match(/^(?:【[^】]{1,12}】|\[[^\]]{1,12}\]|[A-Za-z一-鿿]{1,12}_)(.+)$/);
+  return (m ? m[1] : base).trim();
+}
+/** A reference text's language when no folder says it: kana → ja, hangul → ko, only Latin → en, else zh. */
+export const guessLanguage = text => /[぀-ヿ]/.test(text) ? 'ja' : /[가-힯]/.test(text) ? 'ko' : /^[\x00-\x7f]+$/.test(text) ? 'en' : 'zh';
+
+/**
+ * Voices from a folder of characters, as GPT-SoVITS tools keep them: one folder each, with the GPT model (.ckpt), the
+ * SoVITS model (.pth) and reference audios (often reference_audios/<Language>/emotions/<情緒>_<原文>.wav).
+ * paths: the files' paths inside the picked folder (the browser's webkitRelativePath, which starts with the folder's
+ * own name); root: where that folder is on the computer that runs the service. Only names are read, nothing uploaded.
+ * prefer: a language to pick the reference audio in when there are several. → {voices, skipped}
+ */
+export function voicesFromFolder(paths, root, {prefer = ''} = {}) {
+  const sep = /\\|^[a-z]:/i.test(root) ? '\\' : '/', base = String(root).trim().replace(/[\\/]+$/, '');
+  const full = parts => [base, ...parts].join(sep);
+  const byChar = new Map();
+  for (const raw of paths) {
+    const parts = String(raw).split(/[\\/]/).filter(Boolean).slice(1);
+    if (parts.length < 2) continue;
+    const [name, ...rest] = parts;
+    if (!byChar.has(name)) byChar.set(name, []);
+    byChar.get(name).push(rest);
+  }
+  const voices = [], skipped = [];
+  for (const [name, files] of byChar) {
+    const top = files.filter(f => f.length === 1).map(f => f[0]);
+    const model1 = top.find(f => /\.ckpt$/i.test(f)), model2 = top.find(f => /\.pth$/i.test(f));
+    const refs = files.filter(f => AUDIO_FILE.test(f.at(-1))).map(f => {
+      const lang = f.slice(0, -1).map(d => LANGUAGE_DIRS[d.toLowerCase()]).find(Boolean) || '', text = spokenOf(f.at(-1));
+      return {parts: f, text, lang: lang || guessLanguage(text), named: !!lang, def: /^default[_\s]/i.test(f.at(-1)), inRefs: f.length > 1};
+    }).filter(r => r.text);
+    const score = r => (prefer && r.lang === prefer ? 8 : 0) + (r.def ? 4 : 0) + (r.inRefs ? 2 : 0) + (r.named ? 1 : 0);
+    const ref = refs.sort((a, b) => score(b) - score(a))[0];
+    if (!ref) { skipped.push(name); continue; }
+    voices.push({name, voice: full([name, ...ref.parts]), ref_text: ref.text, ref_lang: ref.lang, model1: model1 ? full([name, model1]) : '', model2: model2 ? full([name, model2]) : ''});
+  }
+  return {voices, skipped};
+}
+
+// ---------- 音色列表、報錯提示 ----------
+/** The voices a service lists: names, or objects with an id / name; an object of names (GSVI-style) gives its keys. */
+export function readVoiceList(json, path = '') {
+  let list = path ? pick(json, path) : json;
+  // Models with their speakers in them (Style-Bert-VITS2).
+  if (!path && list && !Array.isArray(list) && typeof list === 'object' && Object.values(list).some(m => m?.spk2id)) list = Object.values(list).flatMap(m => Object.keys(m?.spk2id || {}));
+  if (!path && list && !Array.isArray(list) && typeof list === 'object') list = ['voices', 'data', 'characters', 'list', 'items', 'speakers', 'results', 'result', 'reference_ids'].map(k => list[k]).find(v => v && typeof v === 'object') ?? list;
+  if (list && !Array.isArray(list) && typeof list === 'object') list = Object.keys(list);
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list.slice(0, 500)) {
+    const id = typeof item === 'string' ? item : item && typeof item === 'object' ? String(item.id ?? item.voice_id ?? item.uri ?? item.voice ?? item.name ?? item.character ?? item.filename ?? '') : '';
+    const name = typeof item === 'object' && item ? String(item.name ?? item.display_name ?? item.customName ?? item.title ?? id) : id;
+    if (id.trim() && !out.some(v => v.id === id.trim())) out.push({id: id.trim(), name: name.trim() || id.trim()});
+  }
+  return out;
+}
+
+/** What to change when 自己的介面 fails, in plain words ('' when the message says it already). */
+export function customHint(message) {
+  const m = String(message || '');
+  if (/沒有轉發功能/.test(m)) return '';
+  if (/unpickling stack underflow|invalid load key|version.*(?:not|un)support/i.test(m)) return '這個模型是用更新版本的 GPT-SoVITS 訓練的，現在開著的 GPT-SoVITS 讀不了：換一個新版的 GPT-SoVITS，模型和設定都不用動。';
+  if (/No such file|not exist|找不到|cannot find|FileNotFoundError/i.test(m)) return '路徑對不上：模型和參考音訊的路徑要寫跑 GPT-SoVITS 的那臺電腦上的完整路徑，檢查資料夾和檔名有沒有改過。';
+  if (/3\s*[-~～到]\s*10|outside the .*range|參考音訊.*秒/i.test(m)) return '參考音訊要 3～10 秒：換一段長短合適的參考音訊。';
+  if (/連不上自己的介面|無法連線/.test(m)) return '服務開著嗎？地址和埠對嗎？在手機上用的話，地址裡不能寫 127.0.0.1，要寫電腦的區域網 IP（比如 192.168.1.5），GPT-SoVITS 啟動時加 -a 0.0.0.0。';
+  if (/enableCorsProxy/.test(m)) return '';
+  if (/請求超時/.test(m)) return '第一次換模型可能要等一陣，再點一次試試；還是超時就看看服務的視窗有沒有報錯。';
+  if (/密碼登入|排隊太久/.test(m)) return '';
+  if (/沒有這個音色/.test(m)) return '「音色」裡填的要和服務網站上寫的一模一樣（比如音色頁地址最後那一段），而且那個音色要已經公開。';
+  if (/額度用完/.test(m)) return '等額度恢復，或者到服務的網站上看看還剩多少。';
+  if (/HTTP 429/.test(m)) return '請求太頻繁了：過一會兒再試。';
+  if (/HTTP 40[13]|金鑰不對、過期了或者被撤銷了/.test(m)) return '服務拒絕了：金鑰不對或者沒填，檢查上面的金鑰。';
+  if (/HTTP 404/.test(m)) return '地址的路徑不對：檢查介面地址後面那段（比如 GPT-SoVITS 是 /tts）。';
+  if (/HTTP 405/.test(m)) return '請求方式不對：試試把 POST 換成 GET，或者反過來。';
+  if (/text_lang|prompt_lang|is not supported in version/i.test(m)) return '這個語言這版 GPT-SoVITS 不認：v1 模型不支援粵語、韓語。';
+  if (/HTTP 422|HTTP 400/.test(m)) return '服務看不懂請求：對照它的介面文件檢查進階設定裡請求體的名字；GPT-SoVITS 的話多半是參考音訊或參考文本沒填。';
+  if (/HTTP 504/.test(m)) return '服務那邊排隊或者合成太久：過一會兒再試。';
+  if (/HTTP 5\d\d/.test(m)) return '服務自己出錯了：看看服務的窗口裡報了什麼。';
+  if (/是 text\/html|一個網頁/.test(m)) return '回來的是網頁：介面地址的路徑不對，點「自動識別」或者對照它的介面文件改。';
+  if (/不是音訊|不是 JSON|裡沒有/.test(m)) return '檢查進階設定裡的「回答是什麼」和「在 JSON 的哪裡」。';
+  return '';
+}

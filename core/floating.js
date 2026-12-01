@@ -26,7 +26,7 @@ export class FloatingLauncher {
     this.root.id = 'sttts-floating';
     this.root.setAttribute('role', 'group');
     this.root.setAttribute('aria-label', worldText('傳音玉符'));
-    this.root.innerHTML = worldText`<div class="float" data-side="${this.side}" data-mode="rest" data-phase="idle" ><span class="pulse"></span><button class="orb" type="button" aria-label="打開傳音玉符，可拖曳">${JADE}<span class="edge-mark"></span></button>${SPARK}</div>`;
+    this.root.innerHTML = worldText`<div class="float" data-side="${this.side}" data-mode="rest" data-phase="idle" ><span class="pulse"></span><button class="orb" type="button" aria-label="開啟傳音玉符，可拖曳">${JADE}<span class="edge-mark"></span></button>${SPARK}</div>`;
     this.box = this.root.querySelector('.float');
     this.orb = this.root.querySelector('.orb');
     this.abort = new AbortController();
@@ -86,7 +86,7 @@ export class FloatingLauncher {
   setMode(mode) {
     this.mode = mode === 'docked' ? 'docked' : 'rest';
     this.box.dataset.mode = this.mode;
-    const label = worldText('打開傳音玉符，可拖曳');
+    const label = worldText('開啟傳音玉符，可拖曳');
     this.orb.setAttribute('aria-label', label);
     this.orb.title = this.mode === 'docked' ? label : this.message || label;
     this.arm();
@@ -129,5 +129,10 @@ export class FloatingLauncher {
     this.arm();
   }
   cancelDrag() { this.drag = null; delete this.box.dataset.dragging; this.place(); this.setMode('rest'); }
+  /** While something of ours covers the page (a game, the visual novel), the launcher steps aside. */
+  cover(on) { this.root.hidden = !!on; }
+  /** Voice playback is not part of Tavern Pocket: the launcher shows no player state. */
+  update() {}
+  animate() {}
   destroy() { this.abort.abort(); this.observer?.disconnect(); clearTimeout(this.timer); this.root.remove(); }
 }

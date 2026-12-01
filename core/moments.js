@@ -2,11 +2,12 @@
 // parser for the model's answer.
 //
 // The model answers in tagged lines, one item per line:
-//   【动态】名字：内容          a new post (only when asking for new posts)
-//   【配图】english tags       a picture for the post above (optional)
-//   【赞】名字、名字            likes on the post above (or on the post being reacted to)
-//   【评论】名字：内容          a comment; 「名字 回复 名字：内容」 answers someone
+//   【動態】名字：內容          a new post (only when asking for new posts)
+//   【配圖】english tags       a picture for the post above (optional)
+//   【贊】名字、名字            likes on the post above (or on the post being reacted to)
+//   【評論】名字：內容          a comment; 「名字 回覆 名字：內容」 answers someone
 // The rules come from the chat preset: its rules marked for 朋友圈, plus its story length and posts per refresh.
+import {promptText} from './prompt-rules.js';
 import {plainStory} from './chat.js';
 import {isPlaceholderRole} from './protocol.js';
 
@@ -29,9 +30,9 @@ const who = (name, user) => name === 'me' ? user : name;
 
 /** A post as the model reads it: author, text, picture, likes and comments. */
 export function postLines(post, user) {
-  const lines = [`${who(post.author, user)}：${post.text}${post.photoId || post.imageTags ? '（配了图）' : ''}`];
-  if (post.likes?.length) lines.push(`  赞：${post.likes.map(n => who(n, user)).join('、')}`);
-  for (const c of post.comments || []) lines.push(`  ${who(c.from, user)}${c.to ? ' 回复 ' + who(c.to, user) : ''}：${c.text}`);
+  const lines = [`${who(post.author, user)}：${post.text}${post.photoId || post.imageTags ? '（配了圖）' : ''}`];
+  if (post.likes?.length) lines.push(`  贊：${post.likes.map(n => who(n, user)).join('、')}`);
+  for (const c of post.comments || []) lines.push(`  ${who(c.from, user)}${c.to ? ' 回覆 ' + who(c.to, user) : ''}：${c.text}`);
   return lines.join('\n');
 }
 
@@ -39,34 +40,22 @@ export function postLines(post, user) {
  * The request for moments, with the chat preset's rules used in 朋友圈. mode 'posts': new posts from the people; 'react': reactions to one post (the user's new post);
  * 'reply': answers to the user's comment on a post. people: [{name, persona, card}]. recent: latest posts, for variety.
  */
-export function buildMomentsRequest({preset, mode = 'posts', people, story = [], user = '我', userPersona = '', recent = [], post = null, comment = null, images = true, lore = ''}) {
-  const values = {'用户': user};
+export function buildMomentsRequest({prompts = {}, preset, mode = 'posts', people, story = [], user = '我', userPersona = '', recent = [], post = null, comment = null, images = true, lore = '', memory = '', earlier = ''}) {
+  const values = {'使用者': user};
   const rules = preset.entries.filter(e => e.enabled && e.text.trim() && (e.use || []).includes('moments')).filter(e => images || e.id !== 'm-picture').map(e => fill(e.text, values));
-  const names = people.map(p => p.name);
-  const system = [
-    rules.join('\n\n'),
-    `【朋友圈里的人】\n${people.map(p => `- ${p.name}：${(p.persona || p.card || '').trim() || '（没有资料，按剧情里的表现来）'}`).join('\n')}`,
-    lore.trim() ? `【世界书】（这些人物和这个世界的设定：人设、口音、方言、说话方式都按这里来）\n${lore.trim()}` : '',
-    userPersona.trim() ? `【${user}】\n${userPersona.trim()}` : '',
-    story.length ? `【最近的剧情】（只作背景参考）\n${story.map(s => `${s.name}：${s.text}`).join('\n')}` : '',
-    recent.length && mode === 'posts' ? `【最近的朋友圈】（不要重复这些内容）\n${recent.map(p => postLines(p, user)).join('\n')}` : '',
-    ['【输出格式】',
-      '每一项单独一行，只能用下面这几种写法，不要写别的文字、编号或解释：',
-      mode === 'posts' ? '「【动态】名字：动态内容」发一条新动态；' : '',
-      mode === 'posts' && images ? '「【配图】英文 tag」给上一条动态配图，不需要配图就不写；' : '',
-      '「【赞】名字、名字」点赞；',
-      `「【评论】名字：评论内容」评论，回复某人时写「【评论】名字 回复 某人：内容」。`,
-      `名字只能是：${names.join('、')}。不要替${user}写动态、点赞或评论。`].filter(Boolean).join('\n')
-  ].filter(Boolean).join('\n\n');
-  let ask;
-  if (mode === 'posts') ask = `挑 1 到 ${preset.posts} 个人各发一条新动态（不一定每个人都发）。每条动态下面可以跟着别人的赞和评论。`;
-  else if (mode === 'react') ask = `【${user}刚发的动态】\n${postLines(post, user)}\n\n朋友们看到了这条动态：写出谁点了赞、谁评论了什么。`;
-  else ask = `【这条动态】\n${postLines(post, user)}\n\n${user}刚评论：「${comment.text}」${comment.to ? `（回复 ${who(comment.to, user)}）` : ''}\n被评论的人回复${user}，别的人也可以接话。只写新的评论。`;
+  const now = {'重新整理': mode === 'posts', '回應': mode === 'react', '回覆': mode === 'reply'};
+  const system = promptText(prompts, 'moments', 'system', {...now, '預設規則': rules.join('\n\n'), '使用者': user,
+    '朋友圈裡的人': people.map(p => `- ${p.name}：${(p.persona || p.card || '').trim() || '（沒有資料，按劇情裡的表現來）'}`).join('\n'),
+    '世界書': lore.trim(), '使用者設定': userPersona.trim(), '更早的劇情': earlier.trim(), '最近的劇情': story.map(s => `${s.name}：${s.text}`).join('\n'),
+    '記憶': memory.trim(), '最近的朋友圈': mode === 'posts' ? recent.map(p => postLines(p, user)).join('\n') : '',
+    '出圖': images, '名單': people.map(p => p.name).join('、')});
+  const ask = promptText(prompts, 'moments', 'ask', {...now, '使用者': user, '人數': preset.posts,
+    '動態': mode === 'posts' ? '' : postLines(post, user), '評論': mode === 'reply' ? comment.text : '', '回覆誰': mode === 'reply' && comment.to ? who(comment.to, user) : ''});
   return [{role: 'system', content: system}, {role: 'user', content: ask}];
 }
 
-const LINE = /^\s*(?:[-*•]\s*)?[【\[]\s*(动态|配图|赞|点赞|评论)\s*[】\]]\s*(.*)$/;
-const SAID = /^([^:：\n]{1,40}?)\s*(?:回复\s*([^:：\n]{1,40}?))?\s*[:：]\s*(.+)$/;
+const LINE = /^\s*(?:[-*•]\s*)?[【\[]\s*(動態|配圖|贊|點贊|評論)\s*[】\]]\s*(.*)$/;
+const SAID = /^([^:：\n]{1,40}?)\s*(?:回覆\s*([^:：\n]{1,40}?))?\s*[:：]\s*(.+)$/;
 const clean = s => String(s).replace(/<[^>]+>/g, '').trim().replace(/^[「“"](.*)[」”"]$/s, '$1').trim();
 
 /**
@@ -85,7 +74,7 @@ export function parseMoments(reply, {names, user = '我', mode = 'posts'}) {
     const m = raw.match(LINE);
     if (!m) continue;
     const [, kind, rest] = m;
-    if (kind === '动态') {
+    if (kind === '動態') {
       if (mode !== 'posts') continue;
       const s = rest.match(SAID), author = s && known(s[1]);
       post = null;
@@ -95,9 +84,9 @@ export function parseMoments(reply, {names, user = '我', mode = 'posts'}) {
       if (out.posts.length >= MOMENTS_LIMITS.perRefresh) break;
       post = {author, text: said, imageTags: '', likes: [], comments: []};
       out.posts.push(post);
-    } else if (kind === '配图') {
+    } else if (kind === '配圖') {
       if (post && !post.imageTags) post.imageTags = clean(rest).replace(/[一-鿿]+/g, ' ').split(/[,，]/).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ').slice(0, 600);
-    } else if (kind === '赞' || kind === '点赞') {
+    } else if (kind === '贊' || kind === '點贊') {
       const list = holder().likes;
       for (const name of rest.split(/[、,，\s]+/)) { const n = known(name); if (n && !list.includes(n)) list.push(n); }
     } else {
@@ -113,13 +102,78 @@ export function parseMoments(reply, {names, user = '我', mode = 'posts'}) {
 }
 
 /** Recent story messages as plain lines, for the prompt. */
-export function storyLines(chat, limit, user) {
+// Recent story for the phone's requests: a reply is kept whole up to `each` characters (it used to be cut at 600, so a
+// long reply stopped mid-sentence), and the newest come first until `total` is used up.
+export const STORY_LIMITS = Object.freeze({each: 4000, total: 20000});
+// limit: how many replies, or a chat preset (its context, storyEach and storyTotal; 0 there is no limit).
+export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total = STORY_LIMITS.total, regex = text => text, scope = {}} = {}) {
+  const tags = typeof limit === 'object' ? limit?.cleanTags : [];
+  const bounded = limit && typeof limit === 'object' && !['recent', 'off'].includes(limit.storyMode) && (limit.storyMode || Number(limit.context) !== 0);
+  if (limit && typeof limit === 'object') { const p = limit; limit = (p.storyMode || (Number(p.context) === 0 ? 'off' : 'tavern')) === 'off' ? 0 : p.storyMode === 'recent' ? p.context : Infinity; each = p.storyEach ?? each; total = p.storyTotal ?? total; }
+  each = each || Infinity; total = total || Infinity;
   const out = [];
-  for (let i = (chat?.length || 0) - 1; i >= 0 && out.length < limit; i--) {
+  const lastStory = !bounded && limit > 0 ? (chat || []).findLastIndex(m => m && !m.is_system && !m.is_user && plainStory(m.mes, tags, scope)) : -1;
+  let used = 0, depth = 0;
+  for (let i = (chat?.length || 0) - 1; i >= 0 && (out.length < limit || i >= lastStory && lastStory >= 0); i--) {
+    if (out.length >= limit && i !== lastStory) { if (chat[i] && !chat[i].is_system) depth++; continue; }
     const m = chat[i];
     if (!m || m.is_system) continue;
-    const said = plainStory(m.mes);
-    if (said) out.unshift({name: m.name || (m.is_user ? user : '旁白'), text: said.slice(0, 600)});
+    let processed = m.mes;
+    try { processed = regex(String(m.mes || ''), {user: !!m.is_user, depth}); } catch { /* unavailable host regex: keep the original */ }
+    depth++;
+    let said = plainStory(processed, tags, scope);
+    if (!said) continue;
+    if (bounded) {
+      const room = total - used;
+      if (room <= 0) break;
+      said = said.slice(0, Math.min(each, room));
+      used += said.length;
+      out.unshift({name: m.name || (m.is_user ? user : '旁白'), text: said});
+      continue;
+    }
+    if (said.length > each) said = said.slice(0, each) + '……';
+    if (out.length && used + said.length > total && i !== lastStory) continue;
+    used += said.length;
+    out.unshift({name: m.name || (m.is_user ? user : '旁白'), text: said});
   }
   return out;
+}
+
+/**
+ * Names from the newest activity back, once each: on 朋友圈 who commented, posted and liked; on 論壇 who replied and
+ * posted. posts: newest first (a post's comments are newer than the post itself).
+ */
+export function activityNames(posts) {
+  const out = [];
+  for (const p of posts || []) {
+    const said = [...(p.comments || p.replies || [])].reverse().map(c => c.from);
+    // (A 論壇 post's likes are a count, not names.)
+    for (const name of [...said, p.author, ...(Array.isArray(p.likes) ? p.likes : [])]) if (name && name !== 'me' && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * Who a 朋友圈 or 論壇 request names when there are more people than it takes (each comes with their persona, so the
+ * request stays at `limit`). It used to be the first `limit` of the contacts every time, so in a card with 40 people the
+ * same dozen did all the posting. Now: the ones it must have (`must`: a post's author, whom a reply answers); those in
+ * the story just now (at most half the places); then whoever has been quiet longest (`active`: names from the newest
+ * activity back; never seen first), each group in a random order so the places go round. With no more people than
+ * places, everyone in their own order, as before. random: for tests.
+ */
+export function pickCrowd(all, {limit = MOMENTS_LIMITS.people, must = [], story = [], active = [], random = Math.random} = {}) {
+  if (all.length <= limit) return all;
+  const byName = new Map(all.map(p => [p.name, p])), out = [], taken = new Set();
+  const take = p => { if (p && !taken.has(p.name) && out.length < limit) { taken.add(p.name); out.push(p); } };
+  const shuffle = list => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  for (const name of must) take(byName.get(name));
+  const kept = out.length;
+  const text = story.map(s => `${s.name}\n${s.text}`).join('\n');
+  for (const p of shuffle(all.filter(p => !taken.has(p.name) && text.includes(p.name))).slice(0, Math.ceil(limit / 2))) take(p);
+  const last = new Map();
+  active.forEach((name, i) => { if (!last.has(name)) last.set(name, i); });
+  const quiet = p => last.has(p.name) ? last.get(p.name) : Infinity;
+  for (const p of shuffle(all.filter(p => !taken.has(p.name))).sort((a, b) => quiet(b) - quiet(a))) take(p);
+  // The list's order is no ranking: past the ones it must have, mixed, so the first names are not always picked.
+  return [...out.slice(0, kept), ...shuffle(out.slice(kept))];
 }

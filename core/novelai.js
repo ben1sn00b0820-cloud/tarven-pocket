@@ -1,32 +1,90 @@
 // NovelAI image client used directly from the browser (image.novelai.net allows cross-origin requests).
-// The key stays in this browser; nothing here goes through the tavern server.
+// The key stays in this browser; it goes through the tavern server only for a relay that lets no web page ask it, by
+// the tavern's own /proxy/ (enableCorsProxy), or when the user wrote the relay as /proxy/….
+import {proxyAddress, reachService, tavernLogin} from './proxy-url.js';
 
 import {vibeKey, vibeParameters} from './vibes.js';
+import {unpack} from './msgpack.js';
 
 export const NAI_HOST = 'https://image.novelai.net';
+/** NovelAI's other host: 放大 (upscale) is asked there. */
+export const NAI_API = 'https://api.novelai.net';
 /**
  * A relay the user runs in front of NovelAI: the same paths (/ai/generate-image, /user/subscription) and whatever key it
  * asks for. '' means NovelAI itself. A page opened over HTTPS cannot reach an http:// relay (except on this computer).
  */
-const NAI_PATHS = /\/(ai\/generate-image(-stream)?|user\/subscription)$/i;
+const NAI_PATHS = /\/(ai\/generate-image(-stream)?|ai\/generate-image\/suggest-tags|ai\/augment-image|ai\/upscale|user\/subscription)$/i;
 /** Fish Audio paths the plugin adds; a pasted full address keeps only what comes before them. */
 export const FISH_PATHS = /\/(compat\/v1\/audio\/speech|v1\/audio\/speech|audio\/speech|v1\/tts|v1\/models|model|wallet\/self\/api-credit)$/i;
 export function relayUrl(value, pageProtocol = globalThis.location?.protocol, strip = NAI_PATHS) {
   const raw = String(value ?? '').trim();
   if (!raw) return '';
+  const proxy = proxyAddress(raw);
+  if (proxy) return proxy.replace(/\/+$/, '').replace(strip, '');
   let url; try { url = new URL(raw); } catch { throw Error('中轉地址格式不對，要以 https:// 開頭'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('中轉地址格式不對：以 https:// 開頭，不帶 ? 和 #');
   if (url.protocol === 'http:' && pageProtocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('酒館是用 HTTPS 開啟的，瀏覽器不允許連 http:// 的中轉，請給中轉配上 HTTPS');
   // A pasted full address (…/ai/generate-image, …/user/subscription) keeps only the part before the path the plugin adds.
   return (url.origin + url.pathname).replace(/\/+$/, '').replace(strip, '');
 }
-export const NAI_MODELS = ['nai-diffusion-5-full', 'nai-diffusion-5-curated', 'nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated', 'nai-diffusion-4-full', 'nai-diffusion-4-curated-preview', 'nai-diffusion-3'];
+export const NAI_MODELS = ['nai-diffusion-5-full', 'nai-diffusion-5-curated', 'nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated', 'nai-diffusion-4-full', 'nai-diffusion-4-curated-preview', 'nai-diffusion-3', 'nai-diffusion-furry-3'];
 export const NAI_MODEL_NAMES = {
   'nai-diffusion-5-full': 'V5 Full', 'nai-diffusion-5-curated': 'V5 Curated', 'nai-diffusion-4-5-full': 'V4.5 Full', 'nai-diffusion-4-5-curated': 'V4.5 Curated',
-  'nai-diffusion-4-full': 'V4 Full', 'nai-diffusion-4-curated-preview': 'V4 Curated', 'nai-diffusion-3': 'Anime V3'
+  'nai-diffusion-4-full': 'V4 Full', 'nai-diffusion-4-curated-preview': 'V4 Curated', 'nai-diffusion-3': 'Anime V3', 'nai-diffusion-furry-3': 'Furry V3'
 };
-export const NAI_SAMPLERS = ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m_sde', 'k_dpmpp_2m', 'k_dpmpp_sde'];
-export const NAI_SCHEDULES = ['karras', 'exponential', 'polyexponential'];
+export const NAI_SAMPLERS = ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m_sde', 'k_dpmpp_2m', 'k_dpmpp_sde', 'k_dpm_2', 'k_dpm_fast', 'ddim_v3'];
+export const NAI_SAMPLER_NAMES = {k_euler_ancestral: 'Euler Ancestral', k_euler: 'Euler', k_dpmpp_2s_ancestral: 'DPM++ 2S Ancestral', k_dpmpp_2m_sde: 'DPM++ 2M SDE', k_dpmpp_2m: 'DPM++ 2M', k_dpmpp_sde: 'DPM++ SDE', k_dpm_2: 'DPM2', k_dpm_fast: 'DPM Fast', ddim_v3: 'DDIM'};
+export const NAI_SCHEDULES = ['karras', 'exponential', 'polyexponential', 'native'];
+/** NovelAI's biggest picture, in pixels; sides are multiples of 64. */
+export const NAI_MAX_PIXELS = 3145728;
+/** Who can do what, as NovelAI's own app has it. */
+export function naiFeatures(model) {
+  const m = String(model || ''), v5 = isV5(m), v45 = /^nai-diffusion-4-5/.test(m), v4 = /^nai-diffusion-4(?!-5)/.test(m), v3 = /^nai-diffusion-(furry-)?3/.test(m), captions = v5 || v45 || v4;
+  return {v5, v45, v4, v3, captions, characters: v5 ? 32 : captions ? 6 : 0, freePosition: v5, positionOne: v5, schedule: !v5, variety: !v5, varietySigma: v45 ? 58 : 19, smea: v3, decrisper: v3,
+    mode: captions, transparent: v5, reference: takesReference(m), effort: m === 'nai-diffusion-5-full', inpaintStrength: captions, enhanceWords: v5 || v45, autoText: v5, legacyUc: v4, maxEnhance: v5};
+}
+export const samplersFor = model => naiFeatures(model).v3 ? NAI_SAMPLERS : NAI_SAMPLERS.slice(0, 6);
+/** The noise schedules a sampler takes on a model; none on V5 (always karras) and for DDIM and DPM Fast. */
+export function schedulesFor(model, sampler) {
+  const f = naiFeatures(model);
+  if (!f.schedule || sampler === 'ddim_v3' || sampler === 'k_dpm_fast') return [];
+  if (sampler === 'k_dpm_2') return ['exponential', 'polyexponential'];
+  return f.v3 ? ['native', 'karras', 'exponential', 'polyexponential'] : ['karras', 'exponential', 'polyexponential'];
+}
+const defaultSchedule = sampler => sampler === 'k_dpm_2' || sampler === 'k_dpmpp_2m' ? 'exponential' : 'karras';
+// Added to a prompt (quality) or in front of a negative (presets), word for word NovelAI's own; picked per model.
+const QUALITY_WORDS = {v5: 'very aesthetic, masterpiece, no text', v5light: 'very aesthetic, amazing quality, no text', v45full: 'very aesthetic, masterpiece, no text', v45curated: 'very aesthetic, masterpiece, no text, -0.8::feet::, rating:general', v4full: 'no text, best quality, very aesthetic, absurdres', v4curated: 'rating:general, best quality, very aesthetic, absurdres', v3: 'best quality, amazing quality, very aesthetic, absurdres', furry3: '{best quality}, {amazing quality}'};
+export function qualityPresets(model) {
+  const m = String(model || ''), standard = words => [{id: 'standard', name: '標準', words}, {id: 'none', name: '不加', words: ''}];
+  if (isV5(m)) return [{id: 'standard', name: '標準', words: QUALITY_WORDS.v5}, {id: 'light', name: '輕', words: QUALITY_WORDS.v5light}, {id: 'none', name: '不加', words: ''}];
+  if (m === 'nai-diffusion-4-5-full') return standard(QUALITY_WORDS.v45full);
+  if (m === 'nai-diffusion-4-5-curated') return standard(QUALITY_WORDS.v45curated);
+  if (m === 'nai-diffusion-4-full') return standard(QUALITY_WORDS.v4full);
+  if (m === 'nai-diffusion-4-curated-preview') return standard(QUALITY_WORDS.v4curated);
+  return standard(m === 'nai-diffusion-furry-3' ? QUALITY_WORDS.furry3 : QUALITY_WORDS.v3);
+}
+const UC_HEAVY_NEW = 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page';
+const UC_FURRY = '{worst quality}, distracting watermark, unfinished, bad quality, {widescreen}, upscale, {sequence}, {{grandfathered content}}, blurred foreground, chromatic aberration, sketch, everyone, [sketch background], simple, [flat colors], ych (character), outline, multiple scenes, [[horror (theme)]], comic';
+const UC_HUMAN_NEW = UC_HEAVY_NEW + ', @_@, mismatched pupils, glowing eyes, bad anatomy';
+const UC_V3 = 'lowres, {bad}, error, fewer, extra, missing, worst quality, jpeg artifacts, bad quality, watermark, unfinished, displeasing, chromatic aberration, signature, extra digits, artistic error, username, scan, [abstract]';
+const UC_TABLE = {
+  v5: [['heavy', UC_HEAVY_NEW], ['light', 'lowres, bad hands, bad anatomy, artistic error, sepia, white haze, worst quality, very displeasing, jpeg artifacts, 0::ai-generated::'], ['humanFocus', UC_HUMAN_NEW], ['furryFocus', UC_FURRY], ['none', '']],
+  v45full: [['heavy', UC_HEAVY_NEW], ['light', 'lowres, artistic error, scan artifacts, worst quality, bad quality, jpeg artifacts, multiple views, very displeasing, too many watermarks, negative space, blank page'], ['humanFocus', UC_HUMAN_NEW], ['furryFocus', UC_FURRY], ['none', '']],
+  v45curated: [['heavy', 'blurry, lowres, upscaled, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, halftone, multiple views, logo, too many watermarks, negative space, blank page'], ['light', 'blurry, lowres, upscaled, artistic error, scan artifacts, jpeg artifacts, logo, too many watermarks, negative space, blank page'], ['humanFocus', 'blurry, lowres, upscaled, artistic error, film grain, scan artifacts, bad anatomy, bad hands, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, halftone, multiple views, logo, too many watermarks, @_@, mismatched pupils, glowing eyes, negative space, blank page'], ['none', '']],
+  v4full: [['heavy', 'blurry, lowres, error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, multiple views, logo, too many watermarks, white blank page, blank page'], ['light', 'blurry, lowres, error, worst quality, bad quality, jpeg artifacts, very displeasing, white blank page, blank page'], ['none', '']],
+  v4curated: [['heavy', 'blurry, lowres, error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, logo, dated, signature, multiple views, gigantic breasts, white blank page, blank page'], ['light', 'blurry, lowres, error, worst quality, bad quality, jpeg artifacts, very displeasing, logo, dated, signature, white blank page, blank page'], ['none', '']],
+  v3: [['heavy', UC_V3], ['light', 'lowres, jpeg artifacts, worst quality, watermark, blurry, very displeasing'], ['humanFocus', UC_V3 + ', bad anatomy, bad hands, @_@, mismatched pupils, heart-shaped pupils, glowing eyes'], ['none', 'lowres']],
+  furry3: [['heavy', '{{worst quality}}, [displeasing], {unusual pupils}, guide lines, {{unfinished}}, {bad}, url, artist name, {{tall image}}, mosaic, {sketch page}, comic panel, impact (font), [dated], {logo}, ych, {what}, {where is your god now}, {distorted text}, repeated text, {floating head}, {1994}, {widescreen}, absolutely everyone, sequence, {compression artifacts}, hard translated, {cropped}, {commissioner name}, unknown text, high contrast'], ['light', '{worst quality}, guide lines, unfinished, bad, url, tall image, widescreen, compression artifacts, unknown text'], ['none', 'lowres']]
+};
+const UC_NAMES = {heavy: '重', light: '輕', humanFocus: '人物', furryFocus: '福瑞', none: '不加'};
+export function ucPresets(model) {
+  const m = String(model || ''), key = isV5(m) ? 'v5' : m === 'nai-diffusion-4-5-full' ? 'v45full' : m === 'nai-diffusion-4-5-curated' ? 'v45curated' : m === 'nai-diffusion-4-full' ? 'v4full' : m === 'nai-diffusion-4-curated-preview' ? 'v4curated' : m === 'nai-diffusion-furry-3' ? 'furry3' : 'v3';
+  return UC_TABLE[key].map(([id, words]) => ({id, name: UC_NAMES[id], words}));
+}
+/** The numbers NovelAI's app passes along with a preset, so the model knows which words came from it. */
+const TAG_HINTS = {none: 0, standard: 1, heavy: 2, light: 3, humanFocus: 4, furryFocus: 5};
+/** A size that is too big comes down to NovelAI's limit in the same shape, in multiples of 64. */
+const withinPixels = (w, h) => { if (w * h <= NAI_MAX_PIXELS) return [w, h]; const k = Math.sqrt(NAI_MAX_PIXELS / (w * h)); return [Math.max(64, Math.floor(w * k / 64) * 64), Math.max(64, Math.floor(h * k / 64) * 64)]; };
 // Free for active Opus subscribers: one image, at most 28 steps and 1024x1024 pixels.
 // V4.5 and older are unlimited; V5 draws from a recharging allowance (subscription.usage.percent) and falls back to Anlas when it runs out.
 export const FREE_STEPS = 28;
@@ -39,22 +97,37 @@ export const isV4 = model => /^nai-diffusion-[45]/.test(model);
 export const isV5 = model => /^nai-diffusion-5/.test(model);
 
 export function defaultDrawParams() {
-  return {model: 'nai-diffusion-4-5-full', width: 832, height: 1216, steps: 28, scale: 5, sampler: 'k_euler_ancestral', schedule: 'karras', seed: -1, cfgRescale: 0, variety: false};
+  return {model: 'nai-diffusion-4-5-full', width: 832, height: 1216, steps: 28, scale: 5, sampler: 'k_euler_ancestral', schedule: 'karras', seed: -1, cfgRescale: 0, variety: false, effort: 'high', mode: 'anime', quality: 'none', ucPreset: 'none', smea: 'auto', decrisper: false};
 }
 
 export function normalizeDrawParams(value = {}) {
   const base = defaultDrawParams(), p = {...base, ...value};
   const num = (v, min, max, fallback, step = 1) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n / step) * step)) : fallback; };
   p.model = NAI_MODELS.includes(p.model) ? p.model : base.model;
-  p.sampler = NAI_SAMPLERS.includes(p.sampler) ? p.sampler : base.sampler;
+  const f = naiFeatures(p.model);
+  p.sampler = samplersFor(p.model).includes(p.sampler) ? p.sampler : base.sampler;
   p.schedule = NAI_SCHEDULES.includes(p.schedule) ? p.schedule : base.schedule;
-  p.width = num(p.width, 64, 1856, base.width, 64);
-  p.height = num(p.height, 64, 1856, base.height, 64);
+  const schedules = schedulesFor(p.model, p.sampler);
+  if (schedules.length && !schedules.includes(p.schedule)) p.schedule = defaultSchedule(p.sampler);
+  [p.width, p.height] = withinPixels(num(p.width, 64, 8192, base.width, 64), num(p.height, 64, 8192, base.height, 64));
   p.steps = num(p.steps, 1, 50, base.steps);
   p.scale = num(p.scale, 0, 10, base.scale, .1);
   p.cfgRescale = num(p.cfgRescale, 0, 1, 0, .02);
   p.seed = num(p.seed, -1, 4294967295, -1);
-  p.variety = !!p.variety && !isV5(p.model);
+  p.variety = !!p.variety && f.variety;
+  // 透明背景: V5 draws with an alpha channel (立繪 without cutting the background out).
+  p.transparent = !!p.transparent && f.transparent;
+  // 努力程度 is V5 Full's; 中 is a smaller model of its own, with its steps and sampler fixed (see buildImageRequest).
+  p.effort = p.effort === 'medium' && f.effort ? 'medium' : 'high';
+  p.mode = ['furry', 'background'].includes(p.mode) && f.mode ? p.mode : 'anime';
+  p.quality = qualityPresets(p.model).some(q => q.id === p.quality) ? p.quality : 'none';
+  p.ucPreset = ucPresets(p.model).some(u => u.id === p.ucPreset) ? p.ucPreset : 'none';
+  p.smea = ['auto', 'on', 'dyn', 'off'].includes(p.smea) ? p.smea : 'auto';
+  p.decrisper = !!p.decrisper && f.decrisper;
+  // 舊版負面 is V4's; 負面強度 only comes with a picture of 參數網格 (100% is what is sent without it).
+  if (p.legacyUc && f.legacyUc) p.legacyUc = true; else delete p.legacyUc;
+  const uncond = Number(p.uncondScale);
+  if (p.uncondScale !== undefined && p.uncondScale !== '' && Number.isFinite(uncond)) p.uncondScale = Math.min(1.5, Math.max(0, uncond)); else delete p.uncondScale;
   return p;
 }
 
@@ -88,41 +161,251 @@ export const gridCenter = index => ({x: +(.1 + (index % 5) * .2).toFixed(1), y: 
  * Builds the generate-image request body.
  * prompt/negative are final strings; characters: [{prompt, negative, position}] where position is a grid index or -1 (let the model place it).
  */
-/** vibes: [{encoding, strength}] already encoded for this model; ignored by models without vibes (V5, V3). */
-export function buildImageRequest({prompt, negative = '', characters = [], params, vibes = []}) {
-  const p = normalizeDrawParams(params);
+/** V5 supports precise references in text-to-image and img2img, including Full Medium. */
+export const takesReference = (model, {mask} = {}) => /^nai-diffusion-4-5/.test(model)
+  || /^(?:nai-diffusion-5-full(?:-medium)?|nai-diffusion-5-curated)$/.test(model) && !mask;
+export const referenceTitle = model => isV5(model) ? '精準參考' : '角色參考';
+/** As many as NovelAI's app allows at once. */
+export const MAX_REFERENCES = 16;
+/** Anlas a character reference adds to each picture (never in the Opus free tier). */
+export const REFERENCE_ANLAS = 5;
+/** What a reference passes on: the character, the style, or both (NovelAI's own words go in the request). */
+export const REFERENCE_KINDS = Object.freeze({character: 'character', style: 'style', both: 'character&style', outfit: 'costume'});
+export function referenceCaption(ref, v5) {
+  if (v5 && ref.kind === 'both' && !ref.sameOutfit) return 'character&style_anyoutfit';
+  if (v5 && ref.kind === 'character' && ref.sameOutfit) return 'character_mainoutfit';
+  return Object.hasOwn(REFERENCE_KINDS, ref.kind) ? REFERENCE_KINDS[ref.kind] : REFERENCE_KINDS.character;
+}
+export function activeReferences(params, refs, mask) {
+  if (!takesReference(params.model, {mask})) return [];
+  const v5 = isV5(params.model);
+  return (refs || []).filter(r => typeof r?.image === 'string' && r.image && r.enabled !== false && (v5 || r.kind !== 'outfit')).slice(0, MAX_REFERENCES);
+}
+/** The sizes a reference picture is fitted into (padded with black), by its shape. */
+export const REFERENCE_SIZES = Object.freeze([[1024, 1536], [1536, 1024], [1472, 1472]]);
+/** The model that repaints part of a picture (區域性重繪). */
+export const inpaintModel = model => model === 'nai-diffusion-4-curated-preview' ? 'nai-diffusion-4-curated-inpainting' : model + '-inpainting';
+/** 導演工具 (Director tools): what each does to a picture. 上色 and 換表情 take words and a 去瑕疵 level. */
+export const DIRECTOR_TOOLS = Object.freeze({'bg-removal': '去背景', lineart: '線稿', sketch: '素描', colorize: '上色', emotion: '換表情', declutter: '去雜物', 'declutter-keep-bubbles': '去雜物留氣泡'});
+export const DIRECTOR_WORDS = Object.freeze(['colorize', 'emotion']);
+/** 換表情: the moods NovelAI knows (its words) with their names here. */
+export const EMOTIONS = Object.freeze([['neutral', '平靜'], ['happy', '開心'], ['sad', '難過'], ['angry', '生氣'], ['scared', '害怕'], ['surprised', '驚訝'], ['tired', '疲憊'], ['excited', '興奮'], ['nervous', '緊張'], ['thinking', '思考'], ['confused', '困惑'], ['shy', '害羞'], ['disgusted', '嫌棄'], ['smug', '得意'], ['bored', '無聊'], ['laughing', '大笑'], ['irritated', '煩躁'], ['aroused', '動情'], ['embarrassed', '尷尬'], ['worried', '擔心'], ['love', '愛慕'], ['determined', '堅定'], ['hurt', '受傷'], ['playful', '調皮']]);
+/** 放大: the biggest side NovelAI makes; it doubles a picture, with the model and sigma its own app names. */
+export const UPSCALE_MAX = 4096;
+const UPSCALE_MODEL = 'nai-diffusion-5-curated', UPSCALE_BLUR_SIGMA = 0;
+export const upscaleBody = image => ({image, model: UPSCALE_MODEL, declared_blur_sigma: UPSCALE_BLUR_SIGMA});
+/** The body of a Director tool request: the picture, its size and the tool; mood and words for 換表情 / 上色. */
+export function augmentBody({tool, image, width, height, prompt = '', mood = 'neutral', defry = 0}) {
+  if (!Object.hasOwn(DIRECTOR_TOOLS, tool)) throw Error('沒有這個導演工具');
+  const words = String(prompt || '').trim(), level = Math.max(0, Math.min(5, Math.round(Number(defry) || 0)));
+  return {image, width, height, req_type: tool, ...(tool === 'emotion' ? {prompt: `${mood};;${words}`, defry: level} : tool === 'colorize' ? {prompt: words, defry: level} : {})};
+}
+/** 放大 doubles a picture; 0 when that is too big. */
+export const upscaleBy = (width, height) => width * 2 <= UPSCALE_MAX && height * 2 <= UPSCALE_MAX ? 2 : 0;
+/** 增強 at 最大 (V5): the picture is sent as it is and comes back at this size, twice as large at most. */
+export function maxEnhanceSize(width, height, times = 2) {
+  const grid = 8 * times, w = Math.floor(width / grid) * grid * times, h = Math.floor(height / grid) * grid * times, k = Math.min(1, Math.sqrt(NAI_MAX_PIXELS / (w * h)));
+  let out = [32 * Math.round(w * k / 32), 32 * Math.round(h * k / 32)];
+  if (out[0] * out[1] > NAI_MAX_PIXELS) out = [32 * Math.floor(w * k / 32), 32 * Math.floor(h * k / 32)];
+  if (out[0] < 32 || out[1] < 32) throw Error('這張圖太細長了，不能增強');
+  return {width: out[0], height: out[1]};
+}
+const clampTo = (value, min, max, fallback) => { const n = Number(value); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; };
+
+// ---------- the words, as NovelAI's own app puts them together ----------
+const TEXT_MARK = /(?:^|\s|[,.:[\]{}、。])text:(?!:)/i;
+/** The parts of a prompt split by | (base | character | …); a | inside ||a|b|| belongs to the choice. At most six, as in its app. */
+export function splitPromptMix(prompt, limit = 6) {
+  const text = String(prompt), parts = [];
+  let start = 0;
+  for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|“[^”]*”|\|\|[^\r\n]*?\|\||\|\||\|/g)) {
+    if (token[0] !== '|') continue;
+    if (parts.length >= limit - 1) break;
+    parts.push(text.slice(start, token.index));
+    start = token.index + 1;
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+function rollPrompt(prompt, random) {
+  return prompt.replace(/\|\|([^\r\n]*?)\|\|/g, (mark, body) => {
+    const choices = body.split('|').map(choice => choice.trim());
+    return choices.length > 1 ? choices[Math.floor(random() * choices.length)] : mark;
+  });
+}
+/** 提示詞片段: !macro:Name! stands for the words saved under that name; a chunk may name other chunks. */
+export function expandChunks(text, chunks = [], seen = new Set()) {
+  if (!chunks.length || !String(text).includes('!macro:')) return String(text);
+  return String(text).replace(/!macro:([^!\n]+)!/g, (mark, name) => {
+    const chunk = chunks.find(c => c.name === name);
+    if (!chunk || seen.has(name)) return chunk ? '' : mark;
+    return expandChunks(chunk.text, chunks, new Set([...seen, name]));
+  });
+}
+const joinWords = (a, b) => a ? `${a}, ${b}` : b;
+/** 質量標籤 (and 透明背景's tag) after the scene's words, before a Text: part, which has to stay at the very end. */
+export function withQuality(prompt, model, id, transparent = false) {
+  const f = naiFeatures(model);
+  let words = qualityPresets(model).find(q => q.id === id)?.words || '';
+  if (transparent && f.transparent && !/transparent background/i.test(prompt)) words = words ? `transparent background, ${words}` : 'transparent background';
+  if (!words) return prompt;
+  if (!f.captions) return String(prompt).split('|').map(part => { const weight = part.match(/(:[\d.]+$)/)?.[0] || ''; return joinWords(weight ? part.slice(0, -weight.length) : part, words) + weight; }).join('|');
+  const parts = splitPromptMix(prompt), base = parts[0], mark = base.match(TEXT_MARK);
+  parts[0] = mark ? joinWords(base.slice(0, mark.index), words) + base.slice(mark.index) : joinWords(base, words);
+  return parts.join('|');
+}
+/** The negative with a preset in front; models without "curated" in their name also get nsfw there unless the prompt asks for it. */
+export function withUcPreset(model, id, prompt, negative) {
+  const f = naiFeatures(model), list = ucPresets(model), preset = list.find(u => u.id === id) || list.find(u => u.id === 'none');
+  const words = preset.words, nsfw = !/curated/.test(model) && preset.id !== 'none' && words !== '' && !String(prompt).toLowerCase().includes('nsfw');
+  if (f.captions) {
+    const out = String(negative).split('|').map((part, i) => i !== 0 || words === '' ? part : part === '' ? words : `${words}, ${part}`).join('|');
+    return nsfw ? `nsfw, ${out}` : out;
+  }
+  const head = preset.id === 'none' ? '' : words, out = negative ? (head ? `${head}, ${negative}` : negative) : words;
+  return nsfw ? (out ? `nsfw, ${out}` : 'nsfw') : out;
+}
+const withMode = (prompt, mode) => mode === 'anime' || /^(fur|background) dataset/.test(prompt) ? prompt : `${mode === 'furry' ? 'fur' : 'background'} dataset, ${prompt}`;
+const QUOTES = {'"': '"', '“': '”', '「': '」', "'": "'", '‘': '’'};
+function quotedWords(text) {
+  const out = [];
+  for (let i = 0; i < text.length;) {
+    const end = QUOTES[text[i]];
+    // An apostrophe only opens after a space or a comma: don't is not a quotation.
+    if (end === undefined || (text[i] === "'" && i > 0 && !/[\s,.]/.test(text[i - 1]))) { i++; continue; }
+    const loose = end === "'" || end === '’';
+    let j = i + 1;
+    while (j < text.length && (text[j] !== end || (loose && /[\p{L}\p{N}]/u.test(text[j + 1] ?? '')))) j++;
+    if (j >= text.length) { i++; continue; }
+    const words = text.slice(i + 1, j).trim();
+    if (words) out.push(words);
+    i = j + 1;
+  }
+  return out;
+}
+/** V5: words in quotation marks are drawn as text; its app adds them as a Text: part unless the prompt has one. */
+export function withAutoText(prompt, characters = []) {
+  if (TEXT_MARK.test(prompt) || characters.some(c => TEXT_MARK.test(c.prompt))) return prompt;
+  const parts = splitPromptMix(prompt), lists = [quotedWords(parts[0] ?? ''), ...characters.map(c => quotedWords(c.prompt))], all = lists.flat();
+  if (!all.length) return prompt;
+  // Mostly Japanese or Chinese reads from right to left, panel by panel.
+  const cjk = all.join('').match(/[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\uFF00-\uFF9F\u4E00-\u9FAF\u3400-\u4DBF]/gu)?.length || 0;
+  if (cjk / all.join('').length > .3) for (const list of lists) list.reverse();
+  const base = (parts[0] ?? '').replace(/[\s,]+$/, ''), text = `teXt: ${lists.flat().join('\n\n')}`;
+  parts[0] = base ? `${base}, ${text}` : text;
+  return parts.join('|');
+}
+/** What goes out as the prompt and the negative, after the settings have had their say (also for counting tokens). */
+export function finalWords({prompt = '', negative = '', characters = [], params = {}, chunks = [], random} = {}) {
+  const p = normalizeDrawParams(params), f = naiFeatures(p.model), medium = p.effort === 'medium';
+  const expand = value => expandChunks(value, chunks);
+  const resolve = value => random ? rollPrompt(value, random) : value;
+  let chars = characters.filter(c => c.enabled !== false && String(c.prompt || '').trim()).map(c => ({...c, prompt: expand(c.prompt), negative: medium ? '' : expand(c.negative || '')}));
+  let scene = expand(prompt);
+  if (f.captions && !chars.length) {
+    const parts = splitPromptMix(scene, Infinity);
+    if (parts.length > 1) {
+      scene = parts.shift().trim();
+      chars = parts.map(part => part.trim()).filter(Boolean).slice(0, f.characters).map(prompt => ({prompt, negative: '', position: -1}));
+    }
+  }
+  chars = chars.map(c => ({...c, prompt: resolve(c.prompt), negative: resolve(c.negative)})).filter(c => c.prompt.trim()).slice(0, f.captions ? f.characters : Infinity);
+  const actual = {prompt: resolve(scene), negative: medium ? '' : resolve(expand(negative)), characters: chars};
+  let text = withQuality(actual.prompt, p.model, p.quality, p.transparent);
+  const uc = withUcPreset(p.model, medium ? 'heavy' : p.ucPreset, text, actual.negative);
+  text = withMode(text, p.mode);
+  if (f.autoText) text = withAutoText(text, chars);
+  // Models without character prompts take everyone's negative in the one they have.
+  const theirs = f.captions ? '' : chars.map(c => String(c.negative || '').trim()).filter(Boolean).join(', ');
+  return {prompt: text, negative: theirs ? [uc, theirs].filter(Boolean).join(', ') : uc, characters: chars, actual};
+}
+
+/**
+ * vibes: [{encoding, strength}] already encoded for this model; ignored by models without vibes (V5, V3).
+ * base: {image (base64 PNG at width×height), width, height, strength, noise, mask?} — 圖生圖, or 區域性重繪 with a mask
+ * (white where it is drawn again); the picture is then drawn at the base's size. refs: [{image (fitted, base64), kind,
+ * strength, fidelity, sameOutfit}] — 角色參考 / 精準參考; with them no vibe is sent (NovelAI's own app does the same: both at once
+ * come back broken). The result says whether references went (refs) so the vibes are left out.
+ */
+export function buildImageRequest({prompt, negative = '', characters = [], params, vibes = [], base = null, refs = [], chunks = [], normalizeVibes = true, random = Math.random}) {
+  const p = normalizeDrawParams(params), f = naiFeatures(p.model), medium = p.effort === 'medium';
+  if (base?.image) { p.width = base.width; p.height = base.height; }
+  const action = base?.image ? (base.mask ? 'infill' : 'img2img') : 'generate';
+  if (p.sampler === 'ddim_v3' && !medium && [3, 9, 27, 36, 37].includes(p.steps)) throw Error(`DDIM 用 ${p.steps} 步會出錯（NovelAI 的已知問題），請換一個步數`);
   const seed = p.seed >= 0 ? p.seed : Math.floor(Math.random() * 4294967295);
+  const words = finalWords({prompt, negative, characters, params: p, chunks, random}), chars = words.characters;
+  let input = words.prompt;
+  // 增強 asks for less of what an enlarged picture tends to look like, before a Text: part as ever.
+  if (base?.enhance && !base.upscaled && f.enhanceWords && !input.includes('upscaled, blurry')) { const mark = input.match(TEXT_MARK), add = ', -2::upscaled, blurry::,'; input = mark ? input.slice(0, mark.index) + add + input.slice(mark.index) : input + add; }
+  const steps = medium ? 14 : p.steps, sampler = medium ? 'k_euler_ancestral' : p.sampler;
+  const sm = f.smea && sampler !== 'ddim_v3' && !base?.image && (p.smea === 'on' || p.smea === 'dyn' || (p.smea === 'auto' && p.width * p.height >= 2166785));
   const parameters = {
-    params_version: isV5(p.model) ? 4 : 3, width: p.width, height: p.height, scale: p.scale, sampler: p.sampler, steps: p.steps, n_samples: 1, seed,
-    ucPreset: 0, qualityToggle: false, dynamic_thresholding: false, controlnet_strength: 1, legacy: false, add_original_image: false,
-    cfg_rescale: p.cfgRescale, noise_schedule: p.schedule, legacy_v3_extend: false, deliberate_euler_ancestral_bug: false, prefer_brownian: true,
-    skip_cfg_above_sigma: p.variety && !isV5(p.model) ? Math.pow(p.width * p.height / REFERENCE_PIXELS, .5) * (p.model.includes('4-5') ? 58 : 19) : null,
-    negative_prompt: negative
+    params_version: f.v5 ? 4 : 3, width: p.width, height: p.height, scale: p.scale, sampler, steps, n_samples: 1, seed,
+    ucPreset: 0, qualityToggle: p.quality !== 'none', dynamic_thresholding: f.decrisper && p.decrisper, controlnet_strength: 1, legacy: false, add_original_image: false,
+    legacy_v3_extend: false, deliberate_euler_ancestral_bug: false, prefer_brownian: true,
+    skip_cfg_above_sigma: p.variety && f.variety ? Math.pow(p.width * p.height / REFERENCE_PIXELS, .5) * f.varietySigma : null,
+    tag_hint_qt: TAG_HINTS[p.quality] ?? 0, tag_hint_uc_preset: TAG_HINTS[medium ? 'heavy' : p.ucPreset] ?? 0,
+    negative_prompt: words.negative
   };
-  if (isV4(p.model)) {
-    const chars = characters.filter(c => c.prompt?.trim());
-    const useCoords = chars.some(c => c.position >= 0);
-    const center = c => c.position >= 0 ? gridCenter(c.position) : {x: .5, y: .5};
+  // Medium effort has no rescale; V5 is always on karras; DDIM and DPM Fast take no schedule.
+  if (!medium) parameters.cfg_rescale = p.cfgRescale;
+  const schedules = schedulesFor(p.model, sampler);
+  if (f.v5) parameters.noise_schedule = 'karras'; else if (schedules.length) parameters.noise_schedule = p.schedule;
+  if (f.captions) {
+    // V5 places people anywhere; the others on a 5×5 grid, and need two people for it to mean anything.
+    const snap = v => [.1, .3, .5, .7, .9][Math.min(4, Math.max(0, Math.floor(5 * v)))];
+    const placed = c => (c.center && Number.isFinite(c.center.x) && Number.isFinite(c.center.y)) || c.position >= 0;
+    const center = c => {
+      if (c.center && Number.isFinite(c.center.x) && Number.isFinite(c.center.y)) return f.freePosition ? {x: clampTo(c.center.x, 0, 1, .5), y: clampTo(c.center.y, 0, 1, .5)} : {x: snap(c.center.x), y: snap(c.center.y)};
+      return c.position >= 0 ? gridCenter(c.position) : {x: .5, y: .5};
+    };
+    const useCoords = chars.some(placed) && (f.positionOne || chars.length > 1);
     Object.assign(parameters, {
       use_coords: useCoords,
       characterPrompts: chars.map(c => ({prompt: c.prompt, uc: c.negative || '', center: center(c), enabled: true})),
-      v4_prompt: {caption: {base_caption: prompt, char_captions: chars.map(c => ({char_caption: c.prompt, centers: [center(c)]}))}, use_coords: useCoords, use_order: true},
-      v4_negative_prompt: {caption: {base_caption: negative, char_captions: chars.map(c => ({char_caption: c.negative || '', centers: [center(c)]}))}, legacy_uc: false}
+      v4_prompt: {caption: {base_caption: input, char_captions: chars.map(c => ({char_caption: c.prompt, centers: [center(c)]}))}, use_coords: useCoords, use_order: true},
+      v4_negative_prompt: {caption: {base_caption: words.negative, char_captions: chars.map(c => ({char_caption: c.negative || '', centers: [center(c)]}))}, legacy_uc: !!p.legacyUc}
     });
+    if (p.legacyUc) parameters.legacy_uc = true;
   } else {
     // V3 has no character captions: appearances are appended to the main prompt.
-    const extra = characters.map(c => c.prompt).filter(Boolean).join(', ');
-    prompt = [prompt, extra].filter(Boolean).join(', ');
-    Object.assign(parameters, {sm: false, sm_dyn: false});
+    const extra = chars.map(c => c.prompt).filter(Boolean).join(', ');
+    input = [input, extra].filter(Boolean).join(', ');
+    Object.assign(parameters, {sm, sm_dyn: sm && p.smea === 'dyn'});
   }
-  if (vibes.length && vibeKey(p.model)) Object.assign(parameters, vibeParameters(vibes));
-  return {body: {input: prompt, model: p.model, action: 'generate', parameters}, seed, params: p};
+  const director = activeReferences(p, refs, action === 'infill');
+  if (director.length) Object.assign(parameters, {
+    director_reference_images: director.map(r => r.image),
+    director_reference_descriptions: director.map(r => ({caption: {base_caption: referenceCaption(r, f.v5), char_captions: []}, legacy_uc: false})),
+    director_reference_strength_values: director.map(r => f.v5 ? clampTo(r.strength, 0, 5, 1) : clampTo(r.strength, -1, 1, .6)),
+    // 保真度 as NovelAI's app shows it is the other way round from what it is sent as.
+    director_reference_secondary_strength_values: director.map(r => f.v5 ? 0 : +(1 - clampTo(r.fidelity, -1, 1, .5)).toFixed(3)),
+    director_reference_information_extracted: director.map(() => 1)
+  });
+  // 區域性重繪 takes no vibes: NovelAI's app does not send them with a mask.
+  else if (vibes.length && vibeKey(p.model) && action !== 'infill') Object.assign(parameters, vibeParameters(vibes, normalizeVibes));
+  if (base?.image) {
+    const strength = clampTo(base.strength, .01, action === 'infill' ? 1 : .99, .7);
+    Object.assign(parameters, {image: base.image, strength: Math.min(strength, .99), add_original_image: base.overlay !== false, extra_noise_seed: Math.max(0, seed - 1),
+      // 區域性重繪: how much of what is under the mask stays is its own setting on the newer models; fully redrawn at 1.
+      ...(action === 'infill' ? {mask: base.mask, ...(f.inpaintStrength && strength < 1 ? {img2img: {strength, color_correct: true}} : {})} : {noise: clampTo(base.noise, 0, .99, 0), ...(base.enhance ? {color_correct: false} : {}), ...(base.upscaled && f.maxEnhance ? {upscaled_enhance: true} : {})})});
+  }
+  // A picture of 參數網格: 負面強度 other than 100%; NovelAI does not take a plain 0.
+  if (p.uncondScale !== undefined && p.uncondScale !== 1) parameters.uncond_scale = p.uncondScale || 1e-5;
+  // What the official app sends with 透明背景 on (V5): the picture comes back with straight alpha.
+  if (p.transparent) Object.assign(parameters, {straight_alpha: true, tag_hint_transparent_background: true});
+  const model = medium ? 'nai-diffusion-5-full-medium' : p.model;
+  return {body: {input, model: action === 'infill' ? inpaintModel(model) : model, action, parameters}, seed, params: {...p, steps, sampler}, refs: director.length, actual: words.actual};
 }
 
+/** A picture's kind from its first bytes. */
+const pictureType = bytes => bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57 ? 'image/webp' : 'image/png';
 // Reads the first PNG from a ZIP archive (stored or deflated) using the central directory.
-export async function unzipFirstImage(buffer) {
-  const bytes = new Uint8Array(buffer), view = new DataView(buffer);
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) return new Blob([bytes], {type: 'image/png'});
+export async function unzipFirstImage(buffer) { return (await unzipImages(buffer, 1))[0]; }
+/** The pictures of a ZIP in its order (去背景 answers with several); at most `limit`. */
+export async function unzipImages(buffer, limit = Infinity) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer), found = [];
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return [new Blob([bytes], {type: 'image/png'})];
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
   if (end < 0) throw Error('NovelAI 返回的內容無法識別');
@@ -139,21 +422,25 @@ export async function unzipFirstImage(buffer) {
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
     const data = bytes.subarray(start, start + size);
     const type = /\.webp$/i.test(name) ? 'image/webp' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'image/png';
-    if (method === 0) return new Blob([data], {type});
-    if (method === 8) {
+    if (method === 0) found.push(new Blob([data], {type}));
+    else if (method === 8) {
       if (typeof DecompressionStream !== 'function') throw Error('這個瀏覽器不能解壓 NovelAI 的圖片（iPhone 需要 iOS 16.4 或更新）');
       const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      return new Blob([await new Response(stream).arrayBuffer()], {type});
-    }
-    throw Error('NovelAI 返回的壓縮格式不受支援');
+      found.push(new Blob([await new Response(stream).arrayBuffer()], {type}));
+    } else throw Error('NovelAI 返回的壓縮格式不受支援');
+    if (found.length >= limit) return found;
   }
-  throw Error('NovelAI 返回的壓縮包裡沒有圖片');
+  if (!found.length) throw Error('NovelAI 返回的壓縮包裡沒有圖片');
+  return found;
 }
 
 /** Subscription summary. Opus (tier 3) while active means free small images; `usage` is the V5 allowance when NovelAI reports it. */
 export function readSubscription(data = {}) {
   const steps = data.trainingStepsLeft || {}, tier = Number(data.tier) || 0, active = data.active === true;
-  const usage = data.usage && Number.isFinite(Number(data.usage.percent)) ? {percent: Math.max(0, Math.min(100, Math.round(Number(data.usage.percent)))), negative: data.usage.isNegative === true} : null;
+  const usage = data.usage && Number.isFinite(Number(data.usage.percent)) ? {percent: Math.max(0, Math.min(100, Math.round(Number(data.usage.percent)))), negative: data.usage.isNegative === true,
+    // What its app shows of the allowance: how much was bought on top, and how soon the next percent comes back.
+    ...(Number(data.usage.purchasedPercent) > 0 ? {purchased: Math.round(Number(data.usage.purchasedPercent))} : {}), ...(Number(data.usage.percent) > 100 ? {over: true} : {}),
+    ...(Number(data.usage.timeUntilNextPercent) > 0 ? {nextPercentIn: Number(data.usage.timeUntilNextPercent)} : {})} : null;
   const unlimited = active && (tier === 3 || data.perks?.unlimitedImageGeneration === true);
   const anlas = typeof steps === 'number' ? steps : (Number(steps.fixedTrainingStepsLeft) || 0) + (Number(steps.purchasedTrainingSteps) || 0);
   return {tier, active, unlimited, usage, anlas, checkedAt: Date.now()};
@@ -163,41 +450,108 @@ export function readSubscription(data = {}) {
 function failure(status, text, relay = false) {
   if (relay && status === 401) return Object.assign(Error('中轉拒絕了金鑰（401）：請填寫中轉要求的金鑰'), {status});
   if (relay && status === 404) return Object.assign(Error('中轉返回 404：地址不對，或者中轉沒有轉發這個介面（查訂閱失敗不影響出圖）'), {status});
-  const message = status === 401 ? 'NovelAI 密钥无效或已过期，请在引擎卡包里重新填写'
-    : status === 402 ? 'Anlas 不足，或当前订阅不支持这次生成'
-    : status === 429 ? 'NovelAI 账号正忙（可能有人在用同一个账号出图），重试几次后仍然没空，已停下'
-    : status === 400 ? 'NovelAI 拒绝了这次请求：' + (text || '参数无效').slice(0, 160)
-    : `NovelAI 暂时不可用（${status}）`;
+  const message = status === 401 ? 'NovelAI 金鑰無效或已過期，請在引擎卡包裡重新填寫'
+    : status === 402 ? 'Anlas 不足，或當前訂閱不支援這次生成'
+    : status === 429 ? 'NovelAI 賬號正忙（可能有人在用同一個賬號出圖），重試幾次後仍然沒空，已停下'
+    : status === 400 ? 'NovelAI 拒絕了這次請求：' + (text || '參數無效').slice(0, 160)
+    : `NovelAI 暫時不可用（${status}）`;
   return Object.assign(Error(relay ? '經中轉：' + message : message), {status});
+}
+
+/** An address asked through the tavern's /proxy/: its route drops a query and decodes once, so such an address goes encoded. */
+const proxied = target => '/proxy/' + (/[?%]/.test(target) ? encodeURIComponent(target) : target);
+const TAVERN_GONE = '連不上酒館的轉發：重新整理一下頁面，看看酒館還開著沒有';
+
+/**
+ * Why a relay gave this page no answer, in plain words, from core/proxy-url.js reachService (proxy 'login': the tavern
+ * asks for a browser login, which the relay's key would take the place of on the way through it). body: the request.
+ */
+export function relayTrouble(r, body = '') {
+  const mb = typeof body === 'string' ? body.length / 1048576 : 0;
+  if (r.via === 'direct') return mb >= 1
+    ? `中轉連得上，但這次的請求沒送到：它有 ${mb.toFixed(1)} MB（底圖、角色參考、Vibe 都算在裡面），中轉可能不收這麼大的。少帶一些、換小一點的圖再試，或者問問中轉的提供者`
+    : '中轉連得上，但這次沒收到它的回答（中轉出錯或超時的時候常常不帶跨域頭，瀏覽器就讀不到）：再試一次，一直這樣就問問中轉的提供者';
+  const turnOn = '在酒館的 config.yaml 裡把 enableCorsProxy 改成 true、重啟酒館，小手機會自動經酒館去連';
+  if (r.state === 'blocked') return '中轉開著，但它不讓網頁直接訪問（沒開跨域 CORS）。' + (r.proxy === 'off' ? turnOn
+    : ({missing: '這個酒館沒有轉發功能（TauriTavern 這類 App 酒館現在沒有），', login: '酒館開了密碼登入，經酒館轉發時中轉的金鑰會頂掉登入，所以沒走酒館；', on: '酒館的轉發也連不上它，'}[r.proxy] || '') + '要中轉自己允許跨域，問問中轉的提供者');
+  if (r.state === 'mixed') return '酒館是用 https 開啟的，瀏覽器不讓它連 http:// 的中轉：給中轉配上 https' + (r.proxy === 'off' ? '，或者' + turnOn : '');
+  if (r.state === 'loopback') return '中轉地址是 127.0.0.1，指的是正在用的這臺裝置自己：在手機上用時，要寫執行中轉的那臺電腦的地址';
+  return `連不上中轉，它沒有任何回應${r.proxy === 'on' ? '，酒館那邊也連不上它' : ''}：可能關了、換了地址、證書過期，或者這臺裝置的網路連不到它（有的中轉要掛梯子）。問問中轉的提供者，或者先換回 NovelAI 官方`;
 }
 
 export class NovelAIClient {
   // relay: the user's relay address ('' for NovelAI itself), set from the drawing settings before each call.
-  constructor(fetcher = (...args) => globalThis.fetch(...args)) { this.fetch = fetcher; this.key = ''; this.relay = ''; }
+  // viaTavern: relays only the tavern's /proxy/ reaches (they let no web page ask them), found when one gave no answer.
+  constructor(fetcher = (...args) => globalThis.fetch(...args), page = globalThis.location) { this.fetch = fetcher; this.page = page; this.now = Date.now; this.key = ''; this.relay = ''; this.viaTavern = new Set(); }
   setKey(key) { this.key = String(key || '').trim(); }
   get configured() { return !!this.key; }
   headers() {
     if (!this.key) throw Error('還沒有填寫 NovelAI 金鑰');
     return {Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json'};
   }
-  async call(path, init) {
-    const relay = this.relay;
+  /** Where base + path is asked: through the tavern's /proxy/ for a relay only it reaches. */
+  at(base, path) {
+    const through = proxyAddress(base) ? base.slice(7) : this.viaTavern.has(base) ? base : '';
+    return through ? proxied(through + path) : base + path;
+  }
+  async call(path, init, host = NAI_HOST) {
+    const relay = this.relay, base = relay || host, started = this.now();
     let response;
-    try { response = await this.fetch((relay || NAI_HOST) + path, init); }
-    catch (error) { if (error?.name === 'AbortError') throw error; throw Error(relay ? '連不上中轉：請確認地址正確、中轉允許跨域（CORS）；酒館用 HTTPS 開啟時，中轉也要用 HTTPS' : '連不上 NovelAI，請檢查網路'); }
+    try { response = await this.fetch(this.at(base, path), init); }
+    catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      if (!relay) throw Error('連不上 NovelAI，請檢查網路');
+      // Turned down at once (a preflight refused, nobody there) it was never drawn; a GET costs nothing. Either may go again.
+      response = await this.around(base, path, init, (init.method || 'GET') === 'GET' || this.now() - started < 3000);
+    }
     if (!response.ok) throw failure(response.status, await response.text().catch(() => ''), !!relay);
     return response;
   }
   /**
+   * A relay this page got no answer from. An empty request, which draws nothing, tells why: the relay is not there, it
+   * lets no web page ask it (CORS), or only this request did not get through (too big, say: then `unread`). When only the
+   * tavern's /proxy/ reaches the relay, it is asked that way from then on, and this request goes again if `again`: a
+   * request that failed only after a while may have been drawn and paid for all the same, its answer unread.
+   */
+  async around(base, path, init, again) {
+    if (proxyAddress(base) || this.viaTavern.has(base)) throw Error(TAVERN_GONE);
+    const r = await this.reach(base, init.signal);
+    init.signal?.throwIfAborted?.();
+    if (r.via !== 'proxy') throw Object.assign(Error(relayTrouble(r, init.body)), r.via === 'direct' ? {unread: true, again} : {});
+    this.viaTavern.add(base);
+    if (!again) throw Error('中轉不讓網頁直接訪問，已經改成經酒館轉發。這次等了一會兒才失敗，中轉那邊可能已經做了，所以沒有自動再發（免得扣兩次）：再試一次就好');
+    return this.fetch(this.at(base, path), init);
+  }
+  /** How a relay can be asked from this page (core/proxy-url.js reachService), knocking with an empty request. */
+  async reach(base, signal) {
+    const soon = () => AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]);
+    const knock = url => this.fetch(url, {method: 'POST', headers: this.headers(), body: '{}', signal: soon()});
+    let login = false;
+    const r = await reachService(base, {page: this.page, direct: (url, how) => how?.mode ? this.fetch(url, {...how, signal: soon()}) : knock(url + '/ai/generate-image'),
+      proxy: async url => { if ((login = await tavernLogin(this.fetch, this.page))) throw Error('login'); return knock(proxied(url + '/ai/generate-image')); }});
+    return login ? {...r, proxy: 'login'} : r;
+  }
+  /**
    * Checks the drawing route without drawing: an empty request that reaches NovelAI is refused as invalid (400/422),
-   * which costs nothing. {ok, status}: status 0 when the address cannot be reached at all.
+   * which costs nothing. {ok, status}: status 0 when the address cannot be reached at all, with why for a relay
+   * (reason); via 'proxy' when only the tavern reaches the relay, which is then asked that way.
    */
   async probe(signal) {
+    const relay = this.relay, base = relay || NAI_HOST;
+    const knock = () => this.fetch(this.at(base, '/ai/generate-image'), {method: 'POST', headers: this.headers(), body: '{}', signal});
     let response;
-    try { response = await this.fetch((this.relay || NAI_HOST) + '/ai/generate-image', {method: 'POST', headers: this.headers(), body: '{}', signal}); }
-    catch (error) { if (error?.name === 'AbortError') throw error; return {ok: false, status: 0}; }
+    try { response = await knock(); }
+    catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      if (!relay) return {ok: false, status: 0};
+      if (proxyAddress(base) || this.viaTavern.has(base)) return {ok: false, status: 0, reason: TAVERN_GONE};
+      const r = await this.reach(base, signal);
+      if (r.via !== 'proxy') return {ok: false, status: 0, reason: relayTrouble(r)};
+      this.viaTavern.add(base);
+      try { response = await knock(); } catch { return {ok: false, status: 0}; }
+    }
     await response.body?.cancel?.().catch(() => {});
-    return {ok: [400, 422, 429].includes(response.status) || response.ok, status: response.status};
+    return {ok: [400, 422, 429].includes(response.status) || response.ok, status: response.status, ...(this.viaTavern.has(base) ? {via: 'proxy'} : {})};
   }
   /** Encodes a picture (base64) into a vibe for a model: 2 Anlas. Returns the encoding as base64. */
   async encodeVibe(image, model, informationExtracted, signal) {
@@ -209,13 +563,75 @@ export class NovelAIClient {
     return btoa(text);
   }
   async subscription(signal) {
-    const response = await this.call('/user/subscription', {headers: this.headers(), signal});
+    let response;try{response=await this.call('/user/subscription', {headers:this.headers(),signal});}catch(error){
+      // A relay that draws but gives no answer here does not pass the subscription on, as its 404 would say (the phone then offers 按 Opus 算).
+      if(error.unread)error=Object.assign(Error('這個中轉沒有回答查訂閱（多半是沒有轉發這個介面），不影響出圖'),{status:404});
+      error.operation='subscription';if(error.name!=='AbortError')error.message='訂閱查詢失敗：'+error.message;throw error;}
     return readSubscription(await response.json());
   }
   async generate(body, signal) {
     const response = await this.call('/ai/generate-image', {method: 'POST', headers: this.headers(), body: JSON.stringify(body), signal});
     return unzipFirstImage(await response.arrayBuffer());
   }
+  /**
+   * 邊畫邊看: the same request on NovelAI's stream, frames of a 4-byte length and a MessagePack map. onFrame({image,
+   * step, steps}) with each picture on the way; the last picture comes back. Where the stream is not there (a relay
+   * that does not pass it on) the plain request is made instead: nothing has been drawn or paid for by then.
+   */
+  async generateStream(body, signal, onFrame = () => {}) {
+    const request = {...body, parameters: {...body.parameters, stream: 'msgpack'}};
+    let response;
+    try { response = await this.call('/ai/generate-image-stream', {method: 'POST', headers: this.headers(), body: JSON.stringify(request), signal}); }
+    // A relay without the stream may also answer its address with no CORS headers, at once: the empty request got through then.
+    catch (error) { if ([404, 405, 501].includes(error?.status) || error?.unread && error.again) return this.generate(body, signal); throw error; }
+    const reader = response.body?.getReader?.();
+    if (!reader) return unzipFirstImage(await response.arrayBuffer());
+    const steps = body.parameters.steps;
+    let held = new Uint8Array(0), final = null, failed = '', checked = false;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      const next = new Uint8Array(held.length + value.length);
+      next.set(held); next.set(value, held.length); held = next;
+      // A relay may answer the stream's address with the usual ZIP.
+      if (!checked && held.length >= 2) { checked = true; if (held[0] === 0x50 && held[1] === 0x4b) { for (;;) { const more = await reader.read(); if (more.done) break; const all = new Uint8Array(held.length + more.value.length); all.set(held); all.set(more.value, held.length); held = all; } return unzipFirstImage(held.buffer.slice(held.byteOffset, held.byteOffset + held.byteLength)); } }
+      while (held.length >= 4) {
+        const size = new DataView(held.buffer, held.byteOffset, 4).getUint32(0);
+        if (held.length < 4 + size) break;
+        const frame = unpack(held.subarray(4, 4 + size));
+        held = held.slice(4 + size);
+        const image = typeof frame?.image === 'string' ? Uint8Array.from(atob(frame.image), c => c.charCodeAt(0)) : frame?.image;
+        if (frame?.event_type === 'error') failed = String(frame.message || 'NovelAI 沒畫成');
+        else if (frame?.event_type === 'intermediate' && image) onFrame({image: new Blob([image], {type: pictureType(image)}), step: Number(frame.step_ix) || 0, steps});
+        else if (frame?.event_type === 'final' && image) final = new Blob([image], {type: pictureType(image)});
+      }
+    }
+    if (final) return final;
+    throw Object.assign(Error(failed ? 'NovelAI 沒畫成：' + failed : 'NovelAI 的流式回應中斷了，沒有收到最後的圖'), {status: 0});
+  }
+  /** Tags that begin with what is being typed: [{tag, count}]. NovelAI asks no Anlas for this. */
+  async suggestTags({model, prompt, mode = 'anime', signal} = {}) {
+    const word = String(prompt || '').replace(/[/[{}\]]/g, '').trim();
+    if (!word) return [];
+    const v5 = isV5(model), asked = !v5 && mode === 'furry' ? 'nai-diffusion-furry-3' : model;
+    const query = `?model=${encodeURIComponent(asked)}&prompt=${encodeURIComponent(word)}${v5 ? `&type=${mode === 'furry' ? 'furryv5' : 'animev5'}` : ''}`;
+    const response = await this.call('/ai/generate-image/suggest-tags' + query, {headers: this.headers(), signal});
+    const data = await response.json();
+    return (Array.isArray(data?.tags) ? data.tags : []).map(t => ({tag: String(t.tag || ''), count: Number(t.count) || 0})).filter(t => t.tag);
+  }
+  /** 導演工具: body from augmentBody. Every picture back, from a ZIP (去背景 gives several versions, the rest one). */
+  async augment(body, signal) {
+    const response = await this.call('/ai/augment-image', {method: 'POST', headers: this.headers(), body: JSON.stringify(body), signal});
+    return unzipImages(await response.arrayBuffer());
+  }
+  /** 放大: body from upscaleBody. */
+  async upscale(body, signal) {
+    const response = await this.call('/ai/upscale', {method: 'POST', headers: this.headers(), body: JSON.stringify(body), signal});
+    return unzipFirstImage(await response.arrayBuffer());
+  }
 }
 
-export const TIER_NAMES = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
+export const TIER_NAMES = {0: '未訂閱', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
+/** The V5 allowance in pictures, and how much of it comes back in a day, as NovelAI's app reckons them. */
+export const usageImages = percent => Math.round(17.3 * percent);
+export const usageRefillPerDay = usage => usage?.nextPercentIn > 0 ? Math.round(86400 / usage.nextPercentIn * 10) / 10 : 0;

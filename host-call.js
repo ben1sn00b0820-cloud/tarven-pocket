@@ -1,16 +1,17 @@
-// 来电, tavern side. One call at a time: it rings (the contact calling, or the user dialing), is answered, and each turn
+// 來電, tavern side. One call at a time: it rings (the contact calling, or the user dialing), is answered, and each turn
 // the contact's words are generated as text with the tavern's connected model. A missed call gets a short text message. When the call ends it is kept in
 // the private chat with that contact. Nothing is written into the story.
+import {currentDm} from './core/chats.js';
 import {buildCallRequest, parseCallReply, CALL_LIMITS} from './core/call.js';
-import {chatContacts, activeChatPreset, messageLine, cleanTagged} from './core/chat.js';
+import {chatContacts, activeChatPreset, messageLine, scanTurns, cleanTagged} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
-import {storyLines} from './core/moments.js';
+import {readStoryLines} from './story-exact.js';
 
 const DAY_KEY = 'st-iphonie-calls-day';
 const today = () => new Date().toLocaleDateString('en-CA');
 
 // timing (tests only): ring(), pick() give milliseconds instead of settings().calls.ring and a few random rings.
-export function createCallHost({context, settings, backend, notice, ringing = () => {}, timing = {}}) {
+export function createCallHost({context, settings, backend, notice, ringing = () => {}, timing = {}, memory = null}) {
   let call = null, since = 0, ringTimer = 0, pickTimer = 0, seq = 0;
 
   const userName = () => context()?.name1 || '我';
@@ -23,29 +24,54 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
   }
   function contactOf(name) {
     const s = settings(), c = chatContacts(s).find(x => x.name === name);
-    if (!c) throw Error(`联系人里没有「${name}」`);
+    if (!c) throw Error(`聯絡人裡沒有「${name}」`);
     return {name, persona: c.persona || '', card: c.persona ? '' : card(name), voice: false, language: c.language || s.general.defaultLanguage};
   }
   /** What the phone shows: a copy without timers. */
   const snapshot = () => call && structuredClone({id: call.id, name: call.name, dir: call.dir, state: call.state, since: call.since, answeredAt: call.answeredAt,
     lines: call.lines, thinking: call.thinking, speaking: call.speaking, voiced: call.voiced, error: call.error, ended: call.ended || null, auto: call.auto});
   const emit = () => backend.emit('call', {call: snapshot()});
+  // Each of the contact's lines shows where it is, as the story's waves do: heard 'pending' (not played yet),
+  // 'generating', 'playing', 'played'. `playing` holds the lines being read now, in queue order.
+  let playing = null;
+  backend.subscribe?.(e => {
+    if (e?.type !== 'playback' || !playing || !call) return;
+    let changed = false;
+    playing.forEach((line, k) => {
+      const next = k < e.index ? 'played' : k === e.index ? (e.phase === 'generating' ? 'generating' : ['playing', 'paused'].includes(e.phase) ? 'playing' : line.heard) : line.heard === 'played' ? 'played' : 'pending';
+      if (next !== line.heard) { line.heard = next; changed = true; }
+    });
+    if (changed) emit();
+  });
+  /** Reads lines aloud through the phone's earpiece (or as made, with 通話聲音像聽筒 off); their marks follow the player. */
+  async function speak(c, lines) {
+    const id = c.id, effect = settings().calls?.effect === false ? '' : 'phone';
+    playing = lines;
+    c.speaking = true; emit();
+    try { await backend.player.start(lines.map(l => ({role: c.name, emotion: l.emotion, text: l.text, translation: l.translation, effect})), () => live(id), null, {ahead: true}); } catch { /* the words are on screen */ }
+    // Read to the end (not stopped): every line was heard.
+    if (playing === lines && /^播放完成/.test(backend.player.snapshot?.().message || '') && live(id)) for (const l of lines) l.heard = 'played';
+    if (playing === lines) playing = null;
+    if (call?.id === id) { c.speaking = false; emit(); }
+  }
   const live = id => call?.id === id && call.state !== 'ended';
 
   async function dmThread(name) {
-    const existing = (await backend.threads()).find(t => t.type === 'dm' && t.members[0] === name);
-    return existing || backend.chats.create({type: 'dm', members: [name], space: backend.spaceKey()});
+    const existing = currentDm(await backend.threads(), name);
+    return existing || backend.chats.create({type: 'dm', members: [name], space: backend.here()?.card || backend.spaceKey(), ...(backend.saveKey() ? {save: backend.saveKey()} : {})});
   }
   /** Keeps the finished call in the private chat. A missed incoming call counts as unread. */
   async function keep(c, voicemail = []) {
     const thread = await dmThread(c.name);
     const duration = c.answeredAt ? Math.round((c.endedAt - c.answeredAt) / 1000) : 0;
     const message = {from: c.dir === 'in' ? c.name : 'me', kind: 'call', dir: c.dir, state: c.ended.state, duration, lines: c.lines, voicemail};
-    return backend.chatMutate(thread.id, () => backend.chats.append(thread.id, [message], {read: !(c.dir === 'in' && c.ended.state === 'missed')}));
+    const saved = await backend.chatMutate(thread.id, () => backend.chats.append(thread.id, [message], {read: !(c.dir === 'in' && c.ended.state === 'missed')}));
+    memory?.after(thread.id);
+    return saved;
   }
 
   function start(name, dir, {reason = '', auto = false} = {}) {
-    if (call && call.state !== 'ended') throw Error(call.name === name ? `正在和${name}通话` : `正在和${call.name}通话，先挂断再打`);
+    if (call && call.state !== 'ended') throw Error(call.name === name ? `正在和${name}通話` : `正在和${call.name}通話，先結束通話再打`);
     const contact = contactOf(name);
     clearTimeout(ringTimer); clearTimeout(pickTimer);
     call = {id: ++seq, name, dir, state: 'ringing', since: Date.now(), answeredAt: 0, lines: [], thinking: false, speaking: false, voiced: contact.voice, error: '', reason, auto, contact};
@@ -68,7 +94,7 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     return snapshot();
   }
   function answer() {
-    if (!call || call.state !== 'ringing' || call.dir !== 'in') throw Error('现在没有来电');
+    if (!call || call.state !== 'ringing' || call.dir !== 'in') throw Error('現在沒有來電');
     clearTimeout(ringTimer);
     connect('incoming');
     return snapshot();
@@ -80,7 +106,7 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     turn(mode).catch(() => {});
   }
   function decline() {
-    if (!call || call.state !== 'ringing') throw Error('现在没有来电');
+    if (!call || call.state !== 'ringing') throw Error('現在沒有來電');
     return end(call.dir === 'in' ? 'declined' : 'cancelled');
   }
   function hangup() {
@@ -94,9 +120,9 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
    */
   function say(text) {
     const words = String(text || '').trim().slice(0, 1000);
-    if (!words) throw Error('先说点什么');
-    if (!call || call.state !== 'talking') throw Error('通话已经结束了');
-    if (call.speaking) backend.player.stop('你插话了');
+    if (!words) throw Error('先說點什麼');
+    if (!call || call.state !== 'talking') throw Error('通話已經結束了');
+    if (call.speaking) backend.player.stop('你插話了');
     call.lines.push({from: 'me', text: words, translation: words, emotion: 'calm'});
     if (call.lines.length > CALL_LIMITS.lines) call.lines = call.lines.slice(-CALL_LIMITS.lines);
     emit();
@@ -104,51 +130,61 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
   }
   /** The contact answers everything said so far (or, when the user said nothing, goes on talking). */
   function reply() {
-    if (!call || call.state !== 'talking') throw Error('通话已经结束了');
-    if (call.thinking) throw Error(`${call.name}还在想，等一下`);
-    if (call.speaking) backend.player.stop('你插话了');
+    if (!call || call.state !== 'talking') throw Error('通話已經結束了');
+    if (call.thinking) throw Error(`${call.name}還在想，等一下`);
+    if (call.speaking) backend.player.stop('你插話了');
     return turn('reply');
   }
   /** Asks again after a failed turn. */
   function retry() {
-    if (!call || call.state !== 'talking' || call.thinking) return Promise.resolve();
-    return turn(call.lines.some(l => l.from !== 'me') || call.lines.length ? 'reply' : call.dir === 'in' ? 'incoming' : 'outgoing');
+    if (!call || call.state !== 'talking' || call.thinking || !call.failedMode) return Promise.resolve();
+    return turn(call.failedMode);
   }
 
   async function ask(mode, c) {
     const ctx = context();
-    const s = settings(), preset = activeChatPreset(s.chat), user = userName(), thread = (await backend.threads()).find(t => t.type === 'dm' && t.members[0] === c.name);
+    const s = settings(), preset = activeChatPreset(s.chat), user = userName(), thread = currentDm(await backend.threads(), c.name);
     const history = thread ? (await backend.chats.get(thread.id)).messages.filter(m => m.kind !== 'system' && m.kind !== 'call').slice(-CALL_LIMITS.history) : [];
-    const voiceFormat = backend.voiceFormat(), story = storyLines(ctx.chat || [], preset.context, user);
-    const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), persona: userPersona(), characters: c.contact.persona || c.contact.card || '',
-      texts: [c.name, c.reason, ...story.map(r => `${r.name}: ${r.text}`), ...history.map(m => messageLine(m, user)), ...c.lines.map(l => `${l.from === 'me' ? user : c.name}: ${l.translation || l.text}`)]});
-    const prompt = buildCallRequest({preset, mode, contact: c.contact, lines: c.lines, history, story, user, userPersona: userPersona(),
-      reason: c.reason, lore});
-    const text = cleanTagged(await backend.generateText(ctx, {prompt, trimNames: false}), preset.cleanTags);
+    const voiceFormat = backend.voiceFormat(), story = await readStoryLines(ctx.chat || [], preset, user, settings().narration);
+    const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: c.contact.persona || c.contact.card || '',
+      // (By turns, the chat before and what was said on the call: the tavern's 掃描深度 covers whole turns.)
+      texts: [...story.map(r => `${r.name}: ${r.text}`), ...scanTurns([...history.map(m => ({me: m.from === 'me', text: messageLine(m, user)})),
+        ...c.lines.map(l => ({me: l.from === 'me', text: `${l.from === 'me' ? user : c.name}: ${l.translation || l.text}`}))])],
+      // (Who is calling and why, however deep the tavern scans.)
+      always: [c.name, c.reason]});
+    // 記憶: looked up on the call's first turn (with why the call was made and the last chat) and kept for the call.
+    if (c.memory === undefined && memory && thread) {
+      const full = await backend.chats.get(thread.id);
+      c.memory = (await memory.contextFor(full, {query: [c.reason, ...history.slice(-4).map(m => messageLine(m, user))].filter(Boolean).join('\n')}).catch(() => ({text: ''}))).text;
+    }
+    const prompt = buildCallRequest({prompts: settings().promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story, user, userPersona: userPersona(),
+      reason: c.reason, lore, memory: c.memory || '', earlier: memory?.storyMemory() || ''});
+    const text = cleanTagged(await backend.generateText(ctx, {use: 'call', prompt, trimNames: false}), preset.cleanTags);
     return parseCallReply(text, {name: c.name, user, voiceFormat, voiced: false});
   }
 
   /** One turn of the contact: generate, show, read aloud; hangs up afterwards when the contact wanted to. */
   async function turn(mode) {
     const c = call, id = c.id;
-    c.thinking = true; c.error = '';
+    c.thinking = true; c.error = ''; c.failedMode = null;
     emit();
     let found;
     try {
       found = await ask(mode, c);
-      if (!found.lines.length && !found.hangup) throw Error(`没听清${c.name}说什么`);
+      if (!found.lines.length && !found.hangup) throw Error(`沒聽清${c.name}說什麼`);
     } catch (error) {
       if (!live(id)) return;
-      c.thinking = false; c.error = (error.message || '这次没有回应') + '，可以点「再说一次」';
+      c.thinking = false; c.failedMode = mode; c.error = error.message || '這次沒有收到通話回覆';
       emit();
       return;
     }
     if (!live(id)) return;
     c.thinking = false;
-    const lines = found.lines.map(l => ({from: c.name, ...l}));
+    const lines = found.lines.map(l => ({from: c.name, ...l, ...(c.voiced ? {heard: 'pending'} : {})}));
     c.lines.push(...lines);
     if (c.lines.length > CALL_LIMITS.lines) c.lines = c.lines.slice(-CALL_LIMITS.lines);
     emit();
+    if (c.voiced && lines.length) await speak(c, lines);
     if (found.hangup && live(id)) {
       // A short pause after the last words, like a real hang-up.
       await new Promise(resolve => setTimeout(resolve, timing.hang?.() ?? 1800));
@@ -160,16 +196,16 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     const c = call;
     if (!c || c.state === 'ended') return null;
     clearTimeout(ringTimer); clearTimeout(pickTimer);
-    if (c.speaking) backend.player.stop('通话已结束');
+    if (c.speaking) backend.player.stop('通話已結束');
     c.state = 'ended'; c.speaking = false; c.thinking = false; c.endedAt = Date.now();
     c.ended = {state, by, duration: c.answeredAt ? Math.round((c.endedAt - c.answeredAt) / 1000) : 0};
     emit();
     let voicemail = [];
     if (state === 'missed' && c.dir === 'in') {
-      notice(`${c.name} 的未接来电`);
+      notice(`${c.name} 的未接來電`);
       try { voicemail = (await ask('voicemail', c)).lines.slice(0, 3); } catch { /* a missed call without a message */ }
     }
-    try { await keep(c, voicemail); } catch (error) { notice('通话记录没有存上：' + error.message); }
+    try { await keep(c, voicemail); } catch (error) { notice('通話記錄沒有存上：' + error.message); }
     return snapshot();
   }
 
@@ -194,5 +230,12 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
 
   function dispose() { clearTimeout(ringTimer); clearTimeout(pickTimer); if (call?.speaking) backend.player.stop(); call = null; }
 
-  return {ring, dial, answer, decline, hangup, say, reply, retry, storyReplied, dispose, status: snapshot};
+  /** A line of the contact's tapped again: read once more (not while the contact is thinking or speaking). */
+  async function replay(index) {
+    const c = call, line = c?.lines[index];
+    if (!c || c.state !== 'talking' || !c.voiced || c.thinking || c.speaking || !line || line.from === 'me') return;
+    await speak(c, [line]);
+  }
+
+  return {ring, dial, answer, decline, hangup, say, reply, retry, replay, storyReplied, dispose, status: snapshot};
 }

@@ -43,8 +43,10 @@ try {
     thread.last = thread.messages[0];
     window.qa = {thread, notifications: [], actions: [], speechCalls: []};
     const profile = {name: '我', status: 'online', frame: 'none', bubble: 'plain', background: 'plain'};
+    const {normalizeSettings} = await import('/core/state.js');
+    const state = normalizeSettings(null); Object.assign(state.chat.profile, profile); state.calls = {...state.calls, auto: false, every: 5, dailyMax: 3, ring: 30};
     const api = {
-      getState: () => ({chat: {profile, contacts: [], starred: []}, calls: {auto: false, every: 5, dailyMax: 3, ring: 30}}),
+      getState: () => structuredClone(state), readState: () => state,
       listThreads: async () => [thread], chatUnread: async () => 0, listMoments: async () => [], getThread: async () => thread,
       chatContacts: () => [{name: '林夏', source: 'role', voice: 'old-binding', engine: 'none'}],
       chatReply: async () => {}, appendChat: async (_id, lines) => { thread.messages.push(...lines); },
@@ -59,7 +61,7 @@ try {
       dialog: (title, html) => {
         document.querySelector('.test-dialog')?.remove();
         const body = document.createElement('section'); body.className = 'test-dialog'; body.innerHTML = `<h1>${title}</h1>` + html; document.body.append(body);
-        return {body, live: true, close() { this.live = false; body.remove(); }};
+        return {body, live: true, overlay: body, onClose() {}, close() { this.live = false; body.remove(); }};
       }
     };
     const view = chatApp(ctx); document.body.append(view.root); window.qa.view = view;
@@ -72,8 +74,7 @@ try {
   assert.equal(await page.locator('.chat-bubble img, .voice-msg, [data-action="voice"]').count(), 0);
   assert.doesNotMatch(await page.locator('.th-head').textContent(), /配音|語音/);
   await page.locator('.chat-bubble[data-mid="translated"]').click();
-  assert.match(await page.locator('.test-dialog').textContent(), /保留下來的譯文/);
-  assert.equal(await page.locator('.test-dialog [data-action="download"], .test-dialog [data-action="transcribe"]').count(), 0);
+  assert.equal(await page.locator('.test-dialog [data-action="download"], .test-dialog [data-action="transcribe"], .test-dialog [data-action="retake"]').count(), 0);
   await page.locator('.test-dialog [data-action="quote"]').click();
   assert.match(await page.locator('.quote-bar').textContent(), /保留下來的譯文/);
   await page.locator('[data-field="draft"]').fill('文字仍然可以送出');

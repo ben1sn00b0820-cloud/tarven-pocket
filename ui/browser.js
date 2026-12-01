@@ -1,0 +1,1079 @@
+// Via-inspired Phone Browser App: unified across desktop & mobile, out-of-the-box real search,
+// anti-blank-screen Smart Reader, audio-capable video embeds, multi-tab management, bookmarks,
+// immersive auto-hiding toolbars, and one-tap webpage/video sharing to characters.
+import {btn, copyText, createView, esc, field, input, menu, toggle} from './common.js';
+import {icon} from './icons.js';
+import {mountSwipeList, swipeRow} from './swipe-list.js';
+import {detectMediaEmbed} from '../core/web-client.js';
+import {publicWebUrl, sanitizeShareUrl} from '../core/web-share.js';
+import {createReaderLifecycle, highlightInReader, renderDocumentView, renderSearchView} from './browser-reader.js';
+import {openShareWebSheet, openWebSearchSettings} from './web-share.js';
+
+function webAddress(value) {
+  try {
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+export function browserTarget(value, tavernHome) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const authority = text.replace(/^\/\//, '').split(/[/?#]/, 1)[0].toLowerCase();
+  const ownHost = Boolean(tavernHome && authority === tavernHome.host);
+  const domain = ownHost || /^(?:localhost|[^\s/:?#]+\.[a-z\d-]{2,})(?::\d+)?(?:[/?#].*)?$/iu.test(text);
+  if (domain || /^[a-z][a-z\d+.-]*:/i.test(text) || text.startsWith('//')) {
+    const scheme = ownHost ? tavernHome.protocol : 'https:';
+    const address = text.startsWith('//') ? scheme + text : domain ? scheme + '//' + text : text;
+    const url = webAddress(address);
+    return url ? {url: url.href} : null;
+  }
+  const url = new URL('https://www.bing.com/search');
+  url.searchParams.set('q', text);
+  return {url: url.href, query: text};
+}
+
+const MAX_RECENT = 40;
+const MAX_BOOKMARKS = 100;
+const MAX_TABS = 16;
+const TERMUX_VIEW = 'http://127.0.0.1:6089/vnc.html?autoconnect=1&resize=scale';
+const ACTION_REMOVE = {key: 'delete', label: '刪除', icon: 'trash', danger: true};
+const ACTION_EDIT = {key: 'edit', label: '改名', icon: 'edit'};
+
+function currentTavernHome(win) {
+  try {
+    if (win.parent === win || !win.parent.SillyTavern?.getContext) return null;
+    const home = webAddress(win.parent.location.href);
+    if (!home || home.origin !== win.location.origin || !/(?:\/|\/index\.html)$/.test(home.pathname)) return null;
+    home.search = '';
+    home.hash = '';
+    return home;
+  } catch {
+    return null;
+  }
+}
+
+function siteIconHtml(iconData) {
+  const src = String(iconData || '');
+  const safe = (src.length <= 4096 && /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/=]+$/i.test(src))
+    || Boolean(publicWebUrl(src, {publicOnly: true}));
+  return `<span class="browser-site-ico" aria-hidden="true">${safe ? `<img src="${esc(src)}" alt="" loading="lazy">` : icon('browser')}</span>`;
+}
+
+function normalizeStoredSite(item) {
+  if (typeof item === 'string') {
+    const u = webAddress(item);
+    return u && u.href !== TERMUX_VIEW ? {url: u.href, title: u.hostname.replace(/^www\./i, ''), site: u.hostname.replace(/^www\./i, ''), icon: ''} : null;
+  }
+  if (!item || typeof item !== 'object') return null;
+  const u = webAddress(item.url);
+  if (!u || u.href === TERMUX_VIEW) return null;
+  const host = u.hostname.replace(/^www\./i, '');
+  return {
+    url: u.href,
+    title: String(item.title || '').trim().slice(0, 140) || host,
+    site: String(item.site || '').trim().slice(0, 80) || host,
+    icon: String(item.icon || '').trim().slice(0, 4096),
+  };
+}
+
+function createBlankTab(entry = null) {
+  return {
+    id: crypto.randomUUID(),
+    entries: entry ? [entry] : [],
+    index: entry ? 0 : -1,
+    mode: 'smart', // 'smart' | 'embed'
+    desktop: false,
+    scrollTop: 0,
+    cache: null, // cached parsed doc or search result for current entry
+  };
+}
+
+export function browserApp(ctx) {
+  const {win, doc, api} = ctx;
+  const view = createView(ctx, 'browser');
+  const root = view.root;
+  const tavernHome = currentTavernHome(win);
+  const localAndroid = /Android/i.test(win.navigator?.userAgent || '')
+    && ['localhost', '127.0.0.1', '[::1]'].includes(win.location.hostname)
+    && win.location.origin !== new URL(TERMUX_VIEW).origin;
+
+  const scopeKey = 'stip-browser:' + api.getState().scope;
+  const legacyRecentKey = 'stip-browser-recent:' + api.getState().scope;
+
+  const readJson = (key, fallback) => {
+    try { return JSON.parse(win.localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
+  };
+  const writeJson = (key, val) => {
+    try { win.localStorage.setItem(key, JSON.stringify(val)); } catch {}
+  };
+
+  let recent = readJson(legacyRecentKey, []).map(normalizeStoredSite).filter(Boolean).slice(0, MAX_RECENT);
+  let bookmarks = readJson(scopeKey + ':bookmarks', []).map(normalizeStoredSite).filter(Boolean).slice(0, MAX_BOOKMARKS);
+  let prefs = {autoHide: true, showTermux: false, ...readJson(scopeKey + ':prefs', {})};
+
+  const savedSession = readJson(scopeKey + ':session', null);
+  let tabs = [];
+  let activeTabId = '';
+  let onHome = true;
+
+  if (Array.isArray(savedSession?.tabs) && savedSession.tabs.length) {
+    for (const rawTab of savedSession.tabs.slice(0, MAX_TABS)) {
+      const entries = (Array.isArray(rawTab?.entries) ? rawTab.entries : []).filter(e => e && (e.query || webAddress(e.url)));
+      if (!entries.length) continue;
+      const idx = Math.max(0, Math.min(entries.length - 1, Number(rawTab.index) || 0));
+      tabs.push({
+        id: String(rawTab.id || crypto.randomUUID()),
+        entries,
+        index: idx,
+        mode: rawTab.mode === 'embed' ? 'embed' : 'smart',
+        desktop: rawTab.desktop === true,
+        scrollTop: 0,
+        cache: null,
+      });
+    }
+    if (tabs.length) {
+      activeTabId = tabs.some(t => t.id === savedSession.activeTabId) ? savedSession.activeTabId : tabs[0].id;
+      onHome = savedSession.onHome !== false;
+    }
+  }
+
+  let loadingAbort = null;
+  let loadSeq = 0;
+  let immersive = false;
+  let full = false;
+  let landscape = false;
+  let fullGeneration = 0;
+  let homeRecentSwipe = null;
+  let homeBookmarkSwipe = null;
+  let lastScrollTop = 0;
+  let lastImmersiveToggle = 0;
+  const readerLifecycle = createReaderLifecycle(win);
+
+  view.draw(`
+    <div class="browser-toolbar">
+      <form class="browser-address">
+        <label class="browser-address-field">
+          <span data-address-icon>${icon('search')}</span>
+          <input type="text" enterkeyhint="go" inputmode="url" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="網址或搜尋詞" placeholder="搜尋或輸入網址">
+          <button type="button" class="browser-clear" data-action="clear-input" aria-label="清空輸入" hidden>${icon('close')}</button>
+        </label>
+        ${btn('top-action', icon('more'), 'browser-icon', 'aria-label="更多操作" title="更多"')}
+      </form>
+      <div class="browser-find-bar" data-find-bar hidden>
+        <input type="search" data-find-input placeholder="在頁面中查詢…" aria-label="在頁面中查詢">
+        <span class="browser-find-count" data-find-count></span>
+        ${btn('close-find', icon('close'), 'browser-icon', 'aria-label="關閉查詢"')}
+      </div>
+    </div>
+    <div class="browser-progress" aria-hidden="true" hidden><i></i></div>
+    <div class="browser-content" data-browser-content></div>
+    <div class="browser-status" role="status" hidden></div>
+    <nav class="browser-bottom" aria-label="瀏覽導航">
+      ${btn('back', icon('back'), 'browser-icon', 'aria-label="後退" title="後退"')}
+      ${btn('forward', icon('next'), 'browser-icon', 'aria-label="前進" title="前進"')}
+      ${btn('home', icon('home'), 'browser-icon', 'aria-label="瀏覽器首頁" title="瀏覽器首頁"')}
+      ${btn('tabs', '<span class="browser-tab-badge" data-tab-count>1</span>', 'browser-icon', 'aria-label="標籤頁" title="標籤頁"')}
+      ${btn('more-browser', icon('more'), 'browser-icon', 'aria-label="瀏覽器選單" title="更多"')}
+    </nav>
+    <button type="button" class="browser-restore-pill" data-action="restore-bars" aria-label="顯示工具欄" hidden>${icon('up')}<span>工具欄</span></button>
+  `);
+
+  const form = root.querySelector('.browser-address');
+  const address = form.querySelector('input');
+  const addressIcon = root.querySelector('[data-address-icon]');
+  const clearBtn = root.querySelector('[data-action=clear-input]');
+  const topBtn = root.querySelector('[data-action=top-action]');
+  const findBar = root.querySelector('[data-find-bar]');
+  const findInput = root.querySelector('[data-find-input]');
+  const findCount = root.querySelector('[data-find-count]');
+  const progress = root.querySelector('.browser-progress');
+  const content = root.querySelector('[data-browser-content]');
+  const statusEl = root.querySelector('.browser-status');
+  const restorePill = root.querySelector('[data-action=restore-bars]');
+  const control = name => root.querySelector(`[data-action=${name}]`);
+
+  const activeTab = () => tabs.find(t => t.id === activeTabId) || null;
+  const activeEntry = () => {
+    const t = activeTab();
+    return t && t.index >= 0 ? t.entries[t.index] || null : null;
+  };
+
+  function persistSession() {
+    writeJson(scopeKey + ':session', {
+      onHome,
+      activeTabId,
+      tabs: tabs.map(t => ({
+        id: t.id,
+        entries: t.entries.slice(-20).map(e => ({url: e.url, ...(e.query ? {query: e.query} : {}), ...(e.title ? {title: e.title} : {}), ...(e.site ? {site: e.site} : {})})),
+        index: Math.min(t.index, 19),
+        mode: t.mode,
+        desktop: t.desktop,
+      })),
+    });
+  }
+
+  function saveRecentItem(item) {
+    const norm = normalizeStoredSite(item);
+    if (!norm) return;
+    recent = [norm, ...recent.filter(r => r.url !== norm.url)].slice(0, MAX_RECENT);
+    writeJson(legacyRecentKey, recent);
+  }
+
+  function saveBookmarks() {
+    writeJson(scopeKey + ':bookmarks', bookmarks);
+  }
+
+  function savePrefs() {
+    writeJson(scopeKey + ':prefs', prefs);
+  }
+
+  function isBookmarked(url) {
+    return Boolean(url && bookmarks.some(b => b.url === url));
+  }
+
+  function setStatus(msg = '') {
+    statusEl.textContent = msg;
+    statusEl.hidden = !msg;
+  }
+
+  function setImmersive(on) {
+    if (on && onHome) return;
+    if (immersive === on) return;
+    immersive = on;
+    lastImmersiveToggle = Date.now();
+    root.toggleAttribute('data-immersive', !onHome && immersive);
+    restorePill.hidden = onHome || !immersive;
+  }
+
+  function setFull(on, videoMode = false) {
+    full = on;
+    root.toggleAttribute('data-full', on);
+    doc.documentElement.toggleAttribute('data-browser-full', on);
+    if (on) setImmersive(true);
+    else {
+      landscape = false;
+      root.removeAttribute('data-landscape');
+      try { win.screen?.orientation?.unlock?.(); } catch {}
+      if (doc.fullscreenElement === root) doc.exitFullscreen?.().catch(() => {});
+      setImmersive(false);
+    }
+    try { api.panelFull?.(on); } catch {}
+    if (on && videoMode && win.matchMedia?.('(pointer: coarse)').matches) {
+      Promise.resolve(root.requestFullscreen?.()).then(() => win.screen?.orientation?.lock?.('landscape'))
+        .catch(() => {
+          if (win.innerWidth < win.innerHeight) {
+            landscape = true;
+            root.setAttribute('data-landscape', '');
+          }
+        });
+    } else if (on) {
+      root.requestFullscreen?.().catch(() => {});
+    }
+  }
+
+  function onFullscreenChange() {
+    if (doc.fullscreenElement === root) root.dataset.nativeFull = '';
+    else if (root.hasAttribute('data-native-full')) {
+      root.removeAttribute('data-native-full');
+      if (full) setFull(false);
+    }
+  }
+  doc.addEventListener('fullscreenchange', onFullscreenChange);
+
+  // Immersive auto-hide on scroll inside .browser-content
+  content.addEventListener('scroll', () => {
+    if (onHome || !prefs.autoHide || doc.activeElement === address || !findBar.hidden) return;
+    const now = Date.now();
+    const y = content.scrollTop;
+    const dy = y - lastScrollTop;
+    lastScrollTop = y;
+    const maxScroll = content.scrollHeight - content.clientHeight;
+    if (maxScroll < 120 || now - lastImmersiveToggle < 280) return;
+    if (dy > 32 && y > 48 && !immersive) setImmersive(true);
+    else if ((dy < -24 || y <= 8) && immersive && !full) setImmersive(false);
+  }, {passive: true});
+
+  function syncChrome() {
+    const tab = activeTab();
+    const entry = activeEntry();
+    const loading = Boolean(loadingAbort);
+    root.toggleAttribute('data-start', onHome);
+    if (onHome && immersive) setImmersive(false);
+    restorePill.hidden = onHome || !immersive;
+    progress.hidden = !loading;
+
+    if (doc.activeElement !== address) {
+      if (onHome || !entry) address.value = '';
+      else if (entry.query) address.value = entry.query;
+      else address.value = entry.title || entry.site || entry.url || '';
+    }
+    clearBtn.hidden = doc.activeElement !== address || !address.value;
+    addressIcon.innerHTML = icon(onHome || entry?.query ? 'search' : 'browser');
+
+    if (onHome) {
+      topBtn.innerHTML = icon('more');
+      topBtn.setAttribute('aria-label', '瀏覽器選單');
+      topBtn.title = '更多';
+    } else if (loading) {
+      topBtn.innerHTML = icon('close');
+      topBtn.setAttribute('aria-label', '停止載入');
+      topBtn.title = '停止載入';
+    } else {
+      topBtn.innerHTML = icon('refresh');
+      topBtn.setAttribute('aria-label', '重新整理頁面');
+      topBtn.title = '重新整理';
+    }
+
+    const badge = root.querySelector('[data-tab-count]');
+    const count = tabs.length || 1;
+    if (badge) badge.textContent = count > 99 ? '99+' : String(count);
+    control('tabs').setAttribute('aria-label', `${tabs.length} 個標籤頁`);
+    control('back').disabled = !tab;
+    control('forward').disabled = !tab || tab.index >= tab.entries.length - 1;
+  }
+
+  address.addEventListener('focus', () => {
+    const entry = activeEntry();
+    if (!onHome && entry) {
+      address.value = entry.query || entry.url || '';
+      try { address.select(); } catch {}
+    }
+    clearBtn.hidden = !address.value;
+  });
+  address.addEventListener('input', () => {
+    clearBtn.hidden = !address.value;
+  });
+  address.addEventListener('blur', () => {
+    win.setTimeout(() => { if (!view.disposed) syncChrome(); }, 120);
+  });
+
+  function disposeHomeSwipes() {
+    homeRecentSwipe?.dispose(); homeRecentSwipe = null;
+    homeBookmarkSwipe?.dispose(); homeBookmarkSwipe = null;
+  }
+
+  function renderHome() {
+    disposeHomeSwipes();
+    readerLifecycle.dispose();
+    findBar.hidden = true;
+    setStatus('');
+    syncChrome();
+
+    const current = activeTab();
+    const curEntry = activeEntry();
+    const resumeHtml = current && curEntry
+      ? `<div class="browser-resume-bar">
+          <div>
+            <strong>繼續瀏覽（${tabs.length} 個標籤頁）</strong>
+            <small>${esc(curEntry.title || curEntry.query || curEntry.url)}</small>
+          </div>
+          ${btn('resume-tab', '繼續', 'primary small')}
+        </div>`
+      : '';
+
+    const termuxHtml = localAndroid && prefs.showTermux
+      ? `<div class="browser-resume-bar">
+          <div>
+            <strong>本機 Termux Firefox</strong>
+            <small>可選連線本機 6089 埠遠端畫面</small>
+          </div>
+          ${btn('open-termux', '連線', 'secondary small')}
+        </div>`
+      : '';
+
+    const bmRows = bookmarks.map((b, i) => swipeRow(String(i),
+      `<button type="button" class="browser-site-row" data-bookmark="${i}">${siteIconHtml(b.icon)}<span class="browser-site-text"><strong>${esc(b.title)}</strong><small>${esc(b.site)}</small></span></button>`,
+      [ACTION_EDIT, ACTION_REMOVE], {label: b.title})).join('');
+
+    const recRows = recent.map((r, i) => swipeRow(String(i),
+      `<button type="button" class="browser-site-row" data-recent="${i}">${siteIconHtml(r.icon)}<span class="browser-site-text"><strong>${esc(r.title)}</strong><small>${esc(r.site)}</small></span></button>`,
+      [ACTION_REMOVE], {label: r.title})).join('');
+
+    content.innerHTML = `<div class="browser-home-wrap">
+      ${resumeHtml}
+      ${termuxHtml}
+      ${bookmarks.length ? `<section>
+        <div class="browser-section-head"><h2>書籤收藏</h2></div>
+        <div class="group" data-home-bookmarks>${bmRows}</div>
+      </section>` : ''}
+      <section>
+        <div class="browser-section-head">
+          <h2>最近開啟</h2>
+          ${recent.length ? `<button type="button" class="browser-mini-link" data-action="clear-recent">清空</button>` : ''}
+        </div>
+        ${recent.length
+          ? `<div class="group" data-home-recent>${recRows}</div>`
+          : `<p class="browser-empty-hint">在上方輸入想查的關鍵詞或網址，回車即可瀏覽網頁、看影片或把內容分享給角色。</p>`}
+      </section>
+    </div>`;
+
+    const bmList = content.querySelector('[data-home-bookmarks]');
+    if (bmList) {
+      const dropBm = ids => {
+        const gone = new Set(ids.map(Number));
+        bookmarks = bookmarks.filter((_, i) => !gone.has(i));
+        saveBookmarks();
+        renderHome();
+      };
+      homeBookmarkSwipe = mountSwipeList(bmList, {
+        ctx,
+        bulk: [{...ACTION_REMOVE, label: '刪除所選'}],
+        onAction: (key, id) => {
+          const idx = Number(id), item = bookmarks[idx];
+          if (!item) return;
+          if (key === 'delete') dropBm([idx]);
+          else if (key === 'edit') editBookmarkDialog(idx);
+        },
+        onBulk: (_k, ids) => dropBm(ids),
+      });
+    }
+
+    const recList = content.querySelector('[data-home-recent]');
+    if (recList) {
+      const dropRec = ids => {
+        const gone = new Set(ids.map(Number));
+        recent = recent.filter((_, i) => !gone.has(i));
+        writeJson(legacyRecentKey, recent);
+        renderHome();
+      };
+      homeRecentSwipe = mountSwipeList(recList, {
+        ctx,
+        bulk: [{...ACTION_REMOVE, label: '刪除所選'}],
+        onAction: (_k, id) => dropRec([id]),
+        onBulk: (_k, ids) => dropRec(ids),
+      });
+    }
+  }
+
+  function editBookmarkDialog(index) {
+    const item = bookmarks[index];
+    if (!item) return;
+    const d = ctx.dialog('編輯書籤', `<div class="group pad">
+      ${field('名稱', input('bm-title', item.title, 'text', 'maxlength="120"'))}
+      ${field('網址', input('bm-url', item.url, 'url', 'autocomplete="off"'))}
+    </div><div class="actions">${btn('bm-save', '儲存', 'primary')}</div>`);
+    d.body.addEventListener('click', e => {
+      if (!e.target.closest('[data-action=bm-save]')) return;
+      const nextUrl = webAddress(d.body.querySelector('[data-field=bm-url]')?.value.trim() || '');
+      if (!nextUrl) { ctx.notify('請輸入有效的 HTTP / HTTPS 網址', {error: true}); return; }
+      const nextTitle = d.body.querySelector('[data-field=bm-title]')?.value.trim() || nextUrl.hostname;
+      bookmarks[index] = {...item, url: nextUrl.href, title: nextTitle.slice(0, 120), site: nextUrl.hostname.replace(/^www\./i, '')};
+      saveBookmarks();
+      d.close();
+      if (onHome) renderHome();
+    });
+  }
+
+  function mountEmbedFrame(url, {allowSameOrigin = false} = {}) {
+    readerLifecycle.dispose();
+    const iframe = doc.createElement('iframe');
+    iframe.title = '正在瀏覽的網頁';
+    iframe.referrerPolicy = 'no-referrer';
+    const perms = ['allow-scripts', 'allow-forms', 'allow-popups'];
+    const target = new URL(url);
+    if (allowSameOrigin || (tavernHome && target.href === tavernHome.href)) {
+      if (tavernHome && target.href === tavernHome.href) {
+        iframe.dataset.stipTavern = '';
+        target.searchParams.set('stip-view', 'tavern');
+      }
+      perms.push('allow-same-origin');
+    } else if (target.origin !== win.location.origin) {
+      perms.push('allow-same-origin');
+    }
+    iframe.setAttribute('sandbox', perms.join(' '));
+    iframe.setAttribute('allow', "fullscreen *; autoplay; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'");
+    iframe.allowFullscreen = true;
+    iframe.src = target.href;
+    content.replaceChildren(iframe);
+    setStatus('正在顯示原始內嵌網頁；若目標網站拒絕巢狀白屏，可在右下角「⋯」切回智慧閱讀或外部開啟。');
+  }
+
+  async function loadActiveTab({forceRefresh = false} = {}) {
+    loadingAbort?.abort();
+    loadingAbort = null;
+    disposeHomeSwipes();
+    readerLifecycle.dispose();
+
+    const tab = activeTab();
+    const entry = activeEntry();
+    if (onHome || !tab || !entry) {
+      onHome = true;
+      renderHome();
+      persistSession();
+      return;
+    }
+
+    const seq = ++loadSeq;
+    setStatus('');
+    content.scrollTop = 0;
+    lastScrollTop = 0;
+
+    // 1. Local Tavern or optional Termux view -> direct iframe
+    if ((tavernHome && entry.url === tavernHome.href) || (localAndroid && entry.url === TERMUX_VIEW)) {
+      syncChrome();
+      mountEmbedFrame(entry.url, {allowSameOrigin: true});
+      persistSession();
+      return;
+    }
+
+    // 2. User explicitly switched this tab to raw iframe mode
+    if (!entry.query && tab.mode === 'embed') {
+      syncChrome();
+      mountEmbedFrame(entry.url);
+      persistSession();
+      return;
+    }
+
+    // 3. Cached result on Back/Forward navigation without network re-fetch
+    if (!forceRefresh && tab.cache && tab.cache.forIndex === tab.index) {
+      syncChrome();
+      if (tab.cache.kind === 'search') {
+        renderSearchView(content, tab.cache.data, {
+          onOpen: (url, title) => navigateInTab({url, title}),
+          onNewTab: (url, title) => { openInNewTab({url, title}, {background: true}); ctx.notify('已在後臺新建標籤頁'); },
+        });
+      } else if (tab.cache.kind === 'doc') {
+        renderDocumentView(ctx, content, tab.cache.data, {
+          lifecycle: readerLifecycle,
+          desktop: tab.desktop,
+          onNavigate: url => navigateInTab({url}),
+          onNewTab: url => { openInNewTab({url}, {background: true}); ctx.notify('已在後臺新建標籤頁'); },
+          onShare: () => shareCurrentPage(),
+          onSwitchEmbed: () => { tab.mode = 'embed'; loadActiveTab(); },
+          onFullVideo: () => setFull(true, true),
+        });
+      }
+      persistSession();
+      return;
+    }
+
+    // 4. Live Search or Smart Webpage Fetch
+    const controller = new AbortController();
+    loadingAbort = controller;
+    syncChrome();
+    content.innerHTML = `<div class="browser-reader"><p class="hint">${esc(entry.query ? `正在搜尋「${entry.query}」…` : '正在讀取網頁內容…')}</p></div>`;
+
+    try {
+      if (entry.query) {
+        const data = await api.searchWeb(entry.query, {signal: controller.signal});
+        if (seq !== loadSeq || view.disposed) return;
+        loadingAbort = null;
+        entry.title = `${entry.query} - 搜尋`;
+        entry.site = '搜尋';
+        tab.cache = {forIndex: tab.index, kind: 'search', data};
+        syncChrome();
+        renderSearchView(content, data, {
+          onOpen: (url, title) => navigateInTab({url, title}),
+          onNewTab: (url, title) => { openInNewTab({url, title}, {background: true}); ctx.notify('已在後臺新建標籤頁'); },
+        });
+        persistSession();
+        return;
+      }
+
+      // Video URL fast-path: even if metadata fetch fails, we can still play the video embed!
+      const mediaHint = detectMediaEmbed(entry.url);
+      let parsed = null;
+      try {
+        parsed = await api.visitWeb(entry.url, {signal: controller.signal, withTranscript: Boolean(mediaHint?.kind === 'youtube')});
+      } catch (fetchErr) {
+        if (controller.signal.aborted) throw fetchErr;
+        if (mediaHint) {
+          const u = new URL(entry.url);
+          parsed = {
+            url: entry.url,
+            title: entry.title || `${mediaHint.siteName} 影片 (${mediaHint.videoId})`,
+            site: mediaHint.siteName,
+            author: '',
+            summary: '',
+            cover: '',
+            icon: '',
+            media: mediaHint,
+            mediaKind: 'video',
+            blocks: [],
+            plainText: '',
+          };
+        } else {
+          throw fetchErr;
+        }
+      }
+
+      if (seq !== loadSeq || view.disposed) return;
+      loadingAbort = null;
+      entry.title = parsed.title || entry.title || new URL(entry.url).hostname;
+      entry.site = parsed.site || new URL(entry.url).hostname.replace(/^www\./i, '');
+      entry.icon = parsed.icon || '';
+      tab.cache = {forIndex: tab.index, kind: 'doc', data: parsed};
+      saveRecentItem({url: parsed.url || entry.url, title: entry.title, site: entry.site, icon: entry.icon});
+      syncChrome();
+      renderDocumentView(ctx, content, parsed, {
+        lifecycle: readerLifecycle,
+        desktop: tab.desktop,
+        onNavigate: url => navigateInTab({url}),
+        onNewTab: url => { openInNewTab({url}, {background: true}); ctx.notify('已在後臺新建標籤頁'); },
+        onShare: () => shareCurrentPage(),
+        onSwitchEmbed: () => { tab.mode = 'embed'; loadActiveTab(); },
+        onFullVideo: () => setFull(true, true),
+      });
+      persistSession();
+    } catch (error) {
+      if (seq !== loadSeq || view.disposed) return;
+      loadingAbort = null;
+      syncChrome();
+      if (controller.signal.aborted) {
+        setStatus('已停止載入');
+        return;
+      }
+      content.innerHTML = `<div class="browser-reader">
+        <div class="browser-empty-card">
+          <p><strong>未能直接讀取該頁面</strong></p>
+          <p style="margin-top:6px">${esc(error.message || '目標網站限制了內建訪問。')}</p>
+          <div class="browser-inline-actions">
+            ${btn('err-retry', icon('refresh') + '重試', 'primary small')}
+            ${!entry.query ? btn('err-embed', '嘗試內嵌原網頁', 'secondary small') : ''}
+            <a class="secondary small" href="${esc(entry.url)}" target="_blank" rel="noopener noreferrer">${icon('share')}外部瀏覽器開啟</a>
+          </div>
+        </div>
+      </div>`;
+      content.onclick = e => {
+        if (e.target.closest('[data-action=err-retry]')) loadActiveTab({forceRefresh: true});
+        else if (e.target.closest('[data-action=err-embed]')) { tab.mode = 'embed'; loadActiveTab(); }
+      };
+    }
+  }
+
+  function navigateInTab(rawEntry) {
+    const entry = {
+      url: rawEntry.url,
+      ...(rawEntry.query ? {query: rawEntry.query} : {}),
+      title: rawEntry.title || rawEntry.query || new URL(rawEntry.url).hostname.replace(/^www\./i, ''),
+      site: new URL(rawEntry.url).hostname.replace(/^www\./i, ''),
+    };
+    let tab = activeTab();
+    if (!tab) {
+      tab = createBlankTab(entry);
+      tabs.push(tab);
+      activeTabId = tab.id;
+    } else {
+      const cur = activeEntry();
+      if (!cur || cur.url !== entry.url || cur.query !== entry.query) {
+        tab.entries.splice(tab.index + 1, Infinity, entry);
+        if (tab.entries.length > 25) tab.entries.shift();
+        tab.index = tab.entries.length - 1;
+      }
+      tab.mode = 'smart';
+      tab.cache = null;
+    }
+    onHome = false;
+    if (!entry.query && entry.url !== TERMUX_VIEW) saveRecentItem(entry);
+    loadActiveTab({forceRefresh: true});
+  }
+
+  function openInNewTab(rawEntry, {background = false} = {}) {
+    const entry = rawEntry ? {
+      url: rawEntry.url,
+      ...(rawEntry.query ? {query: rawEntry.query} : {}),
+      title: rawEntry.title || rawEntry.query || new URL(rawEntry.url).hostname.replace(/^www\./i, ''),
+      site: new URL(rawEntry.url).hostname.replace(/^www\./i, ''),
+    } : null;
+    if (tabs.length >= MAX_TABS) tabs.shift();
+    const tab = createBlankTab(entry);
+    tabs.push(tab);
+    if (!background) {
+      activeTabId = tab.id;
+      onHome = !entry;
+      if (entry) loadActiveTab({forceRefresh: true});
+      else renderHome();
+    } else {
+      syncChrome();
+      persistSession();
+    }
+  }
+
+  function currentPagePayload() {
+    const tab = activeTab();
+    const entry = activeEntry();
+    if (!tab || !entry) return null;
+    let selection = '';
+    try { selection = String(win.getSelection?.() || '').trim().slice(0, 600); } catch {}
+    if (tab.cache?.kind === 'doc' && tab.cache.forIndex === tab.index) {
+      return {...tab.cache.data, selection};
+    }
+    return {
+      url: entry.url,
+      title: entry.title || entry.query || '',
+      site: entry.site || '',
+      summary: '',
+      plainText: '',
+      selection,
+    };
+  }
+
+  async function shareCurrentPage() {
+    const info = currentPagePayload();
+    if (!info?.url || info.url === TERMUX_VIEW) {
+      ctx.notify('請先開啟一個要分享的網頁或影片', {error: true});
+      return;
+    }
+    await openShareWebSheet(ctx, info);
+  }
+
+  function toggleBookmarkCurrent() {
+    const info = currentPagePayload();
+    if (!info?.url || info.url === TERMUX_VIEW) return;
+    const clean = sanitizeShareUrl(info.url);
+    if (!clean) return;
+    const idx = bookmarks.findIndex(b => b.url === clean);
+    if (idx >= 0) {
+      bookmarks.splice(idx, 1);
+      saveBookmarks();
+      ctx.notify('已取消收藏');
+    } else {
+      const host = new URL(clean).hostname.replace(/^www\./i, '');
+      bookmarks.unshift({
+        url: clean,
+        title: (info.title || host).slice(0, 120),
+        site: info.site || host,
+        icon: info.icon || '',
+      });
+      bookmarks = bookmarks.slice(0, MAX_BOOKMARKS);
+      saveBookmarks();
+      ctx.notify('已加入書籤收藏');
+    }
+  }
+
+  function openTabsSheet() {
+    const renderTabsHtml = () => {
+      if (!tabs.length) return '<p class="hint">當前沒有開啟的標籤頁。</p>';
+      return `<div class="browser-tabs-list">${tabs.map(t => {
+        const e = t.entries[t.index] || {title: '新標籤頁', site: '空白頁'};
+        const active = !onHome && t.id === activeTabId;
+        return `<div class="browser-tab-item${active ? ' is-active' : ''}">
+          <button type="button" class="browser-tab-pick" data-tab-pick="${esc(t.id)}">
+            ${siteIconHtml(e.icon)}
+            <span class="browser-site-text">
+              <strong>${esc(e.title || e.query || '新標籤頁')}</strong>
+              <small>${esc(e.site || e.url || '')}</small>
+            </span>
+          </button>
+          <button type="button" class="browser-icon browser-tab-close" data-tab-close="${esc(t.id)}" aria-label="關閉標籤頁">${icon('close')}</button>
+        </div>`;
+      }).join('')}</div>
+      ${tabs.length > 1 ? `<div class="actions" style="margin-top:12px">${btn('tabs-close-all', icon('trash') + '關閉全部標籤頁', 'danger')}</div>` : ''}`;
+    };
+
+    const d = ctx.dialog(`標籤頁 · ${tabs.length}`, `<div data-tabs-box>${renderTabsHtml()}</div>`, {add: '新建標籤頁'});
+    d.overlay.addEventListener('click', e => {
+      if (!e.target.closest('[data-sheet-add]')) return;
+      d.close();
+      onHome = true;
+      renderHome();
+      win.setTimeout(() => address.focus(), 60);
+    });
+    d.body.addEventListener('click', async e => {
+      const pick = e.target.closest('[data-tab-pick]');
+      if (pick) {
+        activeTabId = pick.dataset.tabPick;
+        const t = activeTab();
+        d.close();
+        if (t && t.index >= 0) { onHome = false; loadActiveTab(); }
+        else { onHome = true; renderHome(); }
+        return;
+      }
+      const closeBtn = e.target.closest('[data-tab-close]');
+      if (closeBtn) {
+        const id = closeBtn.dataset.tabClose;
+        tabs = tabs.filter(t => t.id !== id);
+        if (!tabs.length) {
+          activeTabId = '';
+          onHome = true;
+          d.close();
+          renderHome();
+          persistSession();
+          return;
+        }
+        if (activeTabId === id) activeTabId = tabs.at(-1).id;
+        d.body.querySelector('[data-tabs-box]').innerHTML = renderTabsHtml();
+        syncChrome();
+        if (!onHome) loadActiveTab();
+        persistSession();
+        return;
+      }
+      if (e.target.closest('[data-action=tabs-close-all]')) {
+        if (!await ctx.confirm('關閉全部標籤頁？', `將關閉當前開啟的 ${tabs.length} 個標籤頁並返回首頁。`, {over: true})) return;
+        tabs = [];
+        activeTabId = '';
+        onHome = true;
+        d.close();
+        renderHome();
+        persistSession();
+      }
+    });
+  }
+
+  function openBrowserSettingsSheet() {
+    const d = ctx.dialog('瀏覽器設定', '');
+    const paint = () => {
+      if (!d.live) return;
+      d.body.innerHTML = `<div class="group pad">
+        ${toggle('br-autohide', '滾動時自動收起工具欄', prefs.autoHide !== false, '向下閱讀網頁時自動隱藏頂部位址列和底部導航欄，向上滑動立即恢復。')}
+        ${localAndroid ? toggle('br-termux', '在首頁顯示本機 Termux Firefox 入口', prefs.showTermux === true, '供已在 Termux 啟動本機 6089 遠端畫面的進階場景連線使用；平時無需開啟。') : ''}
+        <button type="button" class="list-row" data-action="br-web-search">
+          ${icon('browser')}
+          <span><strong>角色聯網搜尋設定</strong><small>設定私聊/群聊中角色是否可主動聯網查資料</small></span>
+          ${icon('next')}
+        </button>
+      </div>`;
+    };
+    paint();
+    d.body.addEventListener('change', e => {
+      const f = e.target.dataset.field;
+      if (f === 'br-autohide') { prefs.autoHide = e.target.checked; savePrefs(); }
+      if (f === 'br-termux') { prefs.showTermux = e.target.checked; savePrefs(); if (onHome) renderHome(); }
+    });
+    d.body.addEventListener('click', e => {
+      if (e.target.closest('[data-action=br-web-search]')) {
+        openWebSearchSettings(ctx, {over: true});
+      }
+    });
+  }
+
+  function openHistoryAndBookmarksSheet(tab = 'bookmarks') {
+    let kind = tab;
+    const d = ctx.dialog('書籤與歷史', '');
+    const paint = () => {
+      if (!d.live) return;
+      const list = kind === 'bookmarks' ? bookmarks : recent;
+      d.body.innerHTML = `<div class="segmented" style="margin-bottom:10px">
+        <button type="button" data-kind="bookmarks" aria-pressed="${kind === 'bookmarks'}">書籤（${bookmarks.length}）</button>
+        <button type="button" data-kind="recent" aria-pressed="${kind === 'recent'}">歷史（${recent.length}）</button>
+      </div>
+      ${list.length
+        ? `<div class="group">${list.map((item, i) => `<button type="button" class="browser-site-row" data-pick-idx="${i}">${siteIconHtml(item.icon)}<span class="browser-site-text"><strong>${esc(item.title)}</strong><small>${esc(item.site)}</small></span></button>`).join('')}</div>`
+        : `<p class="hint">${kind === 'bookmarks' ? '還沒有收藏書籤。瀏覽網頁時點「⋯ → 加入書籤」即可收藏。' : '還沒有瀏覽記錄。'}</p>`}`;
+    };
+    paint();
+    d.body.addEventListener('click', e => {
+      const kBtn = e.target.closest('[data-kind]');
+      if (kBtn) { kind = kBtn.dataset.kind; paint(); return; }
+      const pick = e.target.closest('[data-pick-idx]');
+      if (pick) {
+        const item = (kind === 'bookmarks' ? bookmarks : recent)[Number(pick.dataset.pickIdx)];
+        if (item) { d.close(); navigateInTab(item); }
+      }
+    });
+  }
+
+  async function showHomeMoreMenu() {
+    const picked = await menu(ctx, '瀏覽器', [
+      {key: 'new-tab', label: '新建標籤頁', icon: 'add'},
+      {key: 'bookmarks', label: '書籤與歷史', icon: 'bookmark'},
+      {key: 'web-search', label: '角色聯網搜尋', icon: 'search', note: '設定聊天時角色如何查資料'},
+      {key: 'settings', label: '瀏覽器設定', icon: 'settings'},
+    ]);
+    if (picked === 'new-tab') address.focus();
+    else if (picked === 'bookmarks') openHistoryAndBookmarksSheet('bookmarks');
+    else if (picked === 'web-search') openWebSearchSettings(ctx);
+    else if (picked === 'settings') openBrowserSettingsSheet();
+  }
+
+  async function showPageMoreMenu() {
+    const tab = activeTab();
+    const entry = activeEntry();
+    if (!tab || !entry) return showHomeMoreMenu();
+    const cleanUrl = sanitizeShareUrl(entry.url);
+    const starred = isBookmarked(cleanUrl);
+    const isEmbed = tab.mode === 'embed';
+    const picked = await menu(ctx, entry.title || '網頁選單', [
+      !entry.query && entry.url !== TERMUX_VIEW && {key: 'share', label: '分享給角色', icon: 'share', note: '發到私聊或群聊一起看'},
+      !entry.query && cleanUrl && {key: 'bookmark', label: starred ? '取消書籤收藏' : '加入書籤收藏', icon: 'bookmark'},
+      {key: 'refresh', label: '重新整理頁面', icon: 'refresh'},
+      !entry.query && entry.url !== TERMUX_VIEW && {
+        key: 'toggle-mode',
+        label: isEmbed ? '切換智慧閱讀檢視' : '切換原始內嵌網頁',
+        icon: 'eye',
+        note: isEmbed ? '防白屏提取正文與影片' : '直接用 iframe 嵌入原網頁',
+      },
+      !isEmbed && {key: 'find', label: '頁內查詢', icon: 'search'},
+      !entry.query && !isEmbed && {
+        key: 'desktop',
+        label: tab.desktop ? '切換手機版排版' : '切換寬版閱讀排版',
+        icon: 'board',
+      },
+      {key: 'immersive', label: immersive ? '顯示工具欄' : '隱藏工具欄（沉浸）', icon: 'expand'},
+      {key: 'fullscreen', label: full ? '退出全屏' : '全屏瀏覽', icon: 'expand'},
+      {key: 'bookmarks', label: '書籤與歷史', icon: 'clock'},
+      entry.url && entry.url !== TERMUX_VIEW && {key: 'copy', label: '複製網頁連結', icon: 'copy'},
+      entry.url && entry.url !== TERMUX_VIEW && {key: 'external', label: '外部瀏覽器開啟', icon: 'share'},
+      {key: 'settings', label: '瀏覽器設定', icon: 'settings'},
+    ]);
+    switch (picked) {
+      case 'share': await shareCurrentPage(); break;
+      case 'bookmark': toggleBookmarkCurrent(); break;
+      case 'refresh': await loadActiveTab({forceRefresh: true}); break;
+      case 'toggle-mode': tab.mode = isEmbed ? 'smart' : 'embed'; await loadActiveTab(); break;
+      case 'find':
+        findBar.hidden = false;
+        findInput.value = '';
+        findCount.textContent = '';
+        findInput.focus();
+        break;
+      case 'desktop': tab.desktop = !tab.desktop; await loadActiveTab(); break;
+      case 'immersive': setImmersive(!immersive); break;
+      case 'fullscreen': setFull(!full, Boolean(tab.cache?.data?.media)); break;
+      case 'bookmarks': openHistoryAndBookmarksSheet('bookmarks'); break;
+      case 'copy': ctx.notify(await copyText(win, entry.url) ? '連結已複製' : '複製失敗，請手動複製'); break;
+      case 'external': win.open?.(entry.url, '_blank', 'noopener,noreferrer'); break;
+      case 'settings': openBrowserSettingsSheet(); break;
+    }
+  }
+
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const target = browserTarget(address.value, tavernHome);
+    if (!target) {
+      if (address.value.trim()) ctx.notify('請輸入有效的網址或搜尋詞', {error: true});
+      return;
+    }
+    address.blur();
+    navigateInTab(target);
+  });
+
+  findInput.addEventListener('input', () => {
+    const count = highlightInReader(content, findInput.value);
+    findCount.textContent = findInput.value.trim() ? `${count} 處` : '';
+  });
+
+  function back() {
+    if (full) { setFull(false); return true; }
+    if (!findBar.hidden) {
+      findBar.hidden = true;
+      highlightInReader(content, '');
+      return true;
+    }
+    if (homeRecentSwipe?.chosen) { homeRecentSwipe.done(); return true; }
+    if (homeBookmarkSwipe?.chosen) { homeBookmarkSwipe.done(); return true; }
+    if (onHome) return false;
+    if (immersive) setImmersive(false);
+    const tab = activeTab();
+    if (tab && tab.index > 0) {
+      tab.index--;
+      tab.cache = null;
+      loadActiveTab();
+      return true;
+    }
+    onHome = true;
+    renderHome();
+    persistSession();
+    return true;
+  }
+
+  view.on('click', '[data-recent]', el => {
+    const item = recent[Number(el.dataset.recent)];
+    if (item) navigateInTab(item);
+  });
+
+  view.on('click', '[data-bookmark]', el => {
+    const item = bookmarks[Number(el.dataset.bookmark)];
+    if (item) navigateInTab(item);
+  });
+
+  view.on('click', '[data-action]', async el => {
+    switch (el.dataset.action) {
+      case 'clear-input':
+        address.value = '';
+        clearBtn.hidden = true;
+        address.focus();
+        break;
+      case 'top-action':
+        if (onHome) showHomeMoreMenu(el);
+        else if (loadingAbort) { loadingAbort.abort(); loadingAbort = null; syncChrome(); }
+        else loadActiveTab({forceRefresh: true});
+        break;
+      case 'close-find':
+        findBar.hidden = true;
+        highlightInReader(content, '');
+        break;
+      case 'resume-tab':
+        if (activeTab()) { onHome = false; loadActiveTab(); }
+        break;
+      case 'open-termux':
+        if (localAndroid) navigateInTab({url: TERMUX_VIEW, title: '本機 Firefox'});
+        break;
+      case 'clear-recent':
+        if (await ctx.confirm('清空最近開啟記錄？', '書籤收藏不會受影響。')) {
+          recent = [];
+          writeJson(legacyRecentKey, []);
+          renderHome();
+        }
+        break;
+      case 'back':
+        back();
+        break;
+      case 'forward': {
+        const tab = activeTab();
+        if (tab && tab.index < tab.entries.length - 1) {
+          tab.index++;
+          tab.cache = null;
+          loadActiveTab();
+        }
+        break;
+      }
+      case 'home':
+        loadingAbort?.abort();
+        loadingAbort = null;
+        onHome = true;
+        renderHome();
+        persistSession();
+        break;
+      case 'tabs':
+        openTabsSheet();
+        break;
+      case 'more-browser':
+        showPageMoreMenu(el);
+        break;
+      case 'restore-bars':
+        if (full) setFull(false);
+        else setImmersive(false);
+        break;
+    }
+  });
+
+  view.openUrl = (url, title = '') => {
+    const valid = webAddress(url);
+    if (!valid) return;
+    const existing = tabs.find(t => t.entries[t.index]?.url === valid.href);
+    if (existing) {
+      activeTabId = existing.id;
+      onHome = false;
+      loadActiveTab();
+      return;
+    }
+    openInNewTab({url: valid.href, title}, {background: false});
+  };
+
+  view.back = back;
+  view.leave = () => {
+    fullGeneration++;
+    if (full) setFull(false);
+    if (immersive) setImmersive(false);
+  };
+  const baseDispose = view.dispose;
+  view.dispose = () => {
+    view.leave();
+    loadingAbort?.abort();
+    loadingAbort = null;
+    doc.removeEventListener('fullscreenchange', onFullscreenChange);
+    disposeHomeSwipes();
+    readerLifecycle.dispose();
+    content.replaceChildren();
+    baseDispose();
+  };
+
+  if (onHome || !activeTab()) renderHome();
+  else loadActiveTab();
+
+  return view;
+}

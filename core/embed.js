@@ -1,0 +1,51 @@
+import {redactSecrets} from './secrets.js';
+// 向量模型: an OpenAI-compatible Embeddings API (POST {base}/embeddings) that turns text into vectors, so 記憶 can find
+// old chat by meaning and not only by shared words. Optional: without it, 記憶 searches locally (core/memory.js).
+// Called from the browser like 文字模型; its key lives with the other keys (engine 'embed') and never in settings.
+import {apiBase} from './llm.js';
+import {withTimeout} from './request-timeout.js';
+
+export const EMBED_LIMITS = Object.freeze({batch: 32, timeout: 60000, text: 2000});
+export function defaultEmbed() { return {enabled: false, url: '', model: ''}; }
+export function normalizeEmbed(value) {
+  const v = value && typeof value === 'object' ? value : {};
+  return {enabled: v.enabled === true, url: String(v.url || '').trim().slice(0, 500), model: String(v.model || '').trim().slice(0, 200)};
+}
+/** Ready to use: switched on, with an address and a model (the key is checked by the caller). */
+export const embedReady = e => !!(e?.enabled && e.url && e.model);
+
+function failure(status, raw, key) {
+  if (/CORS proxy is disabled/i.test(raw)) return Error('酒館的跨域代理未開啟：在 config.yaml 裡把 enableCorsProxy 改成 true，然後重啟酒館');
+  let detail = '';
+  try { const json = JSON.parse(raw); detail = json?.error?.message || json?.message || json?.detail || ''; } catch { detail = String(raw || ''); }
+  detail = redactSecrets(detail, [key]).slice(0, 300);
+  const reason = {401: '金鑰無效或已過期', 403: '這個金鑰沒有許可權', 404: '地址或模型名不對（這個模型要能做 embeddings）', 413: '內容太長', 429: '請求太頻繁或額度用完了'}[status] || (status >= 500 ? '服務暫時出錯了' : `請求失敗（${status}）`);
+  return Error(`向量模型：${reason}${detail ? '（' + detail + '）' : ''}`);
+}
+
+/** Vectors for the texts, in order. fetch is passed in (tests). Texts go `batch` at a time. */
+export async function embedTexts({embed, key, texts, fetch: send = globalThis.fetch}) {
+  if (!embed?.model) throw Error('請先在「引擎 → 向量模型」裡填寫模型名');
+  const base = apiBase(String(embed.url || '').trim().replace(/\/+$/, '').replace(/\/embeddings$/i, '')), out = [];
+  for (let i = 0; i < texts.length; i += EMBED_LIMITS.batch) {
+    const input = texts.slice(i, i + EMBED_LIMITS.batch).map(t => String(t).slice(0, EMBED_LIMITS.text) || ' ');
+    let response, raw;
+    try {
+      await withTimeout(async signal => {
+        response = await send(base + '/embeddings', {method: 'POST', signal, headers: {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})}, body: JSON.stringify({model: embed.model, input})});
+        raw = await response.text();
+      }, EMBED_LIMITS.timeout);
+    } catch (error) {
+      throw Error(['AbortError', 'TimeoutError'].includes(error?.name) ? '向量模型：等太久了，介面沒有回應' : '向量模型：連不上這個介面。可能是地址寫錯了，或者這個介面不允許網頁直接訪問（CORS）');
+    }
+    if (!response.ok) throw failure(response.status, raw, key);
+    let json;
+    try { json = JSON.parse(raw); } catch { throw Error('向量模型：介面返回的不是 JSON，地址可能填錯了'); }
+    const rows = (Array.isArray(json?.data) ? json.data : []).slice().sort((a, b) => (a?.index ?? 0) - (b?.index ?? 0));
+    if (rows.length !== input.length || rows.some(r => !Array.isArray(r?.embedding) || !r.embedding.length || !r.embedding.every(Number.isFinite)))
+      throw Error('向量模型：介面沒有返回向量，請確認這個模型能做 embeddings');
+    // Kept short: four decimals are plenty for similarity and take far less room.
+    for (const r of rows) out.push(r.embedding.map(x => Math.round(x * 10000) / 10000));
+  }
+  return out;
+}

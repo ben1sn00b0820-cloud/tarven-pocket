@@ -1,26 +1,33 @@
 // Drawing engines besides NovelAI: GPT image models (the OpenAI images API, or a relay that speaks it) and a ComfyUI
-// the user runs. Everything that calls for a picture (正文出图, 朋友圈, 查手机, the 绘图 App) goes through
-// backend.generateImage, which picks the engine set in 绘图 → 用哪个画; this file turns the same picture (scene tags,
+// the user runs. Everything that calls for a picture (正文出圖, 朋友圈, 查手機, the 繪圖 App) goes through
+// backend.generateImage, which picks the engine set in 繪圖 → 用哪個畫; this file turns the same picture (scene tags,
 // one caption per person, NovelAI-sized params) into each engine's request.
 //   GPT: called from the browser with the user's key (api.openai.com allows cross-origin calls; so do most relays).
 //   ComfyUI: through the tavern's own ComfyUI proxy (/api/sd/comfy/…), so neither CORS nor a phone that cannot reach
 //   the computer's 127.0.0.1 gets in the way: the tavern server talks to ComfyUI. Workflows use the tavern's
 //   placeholders ("%prompt%", "%width%" …), so a workflow made for the tavern's image generation works here too.
+import {proxyAddress, noTavernProxy} from './proxy-url.js';
+
+import {normalizeDisabledLoras} from './comfy-loras.js';
 
 export const DRAW_ENGINES = ['nai', 'gpt', 'comfy'];
-export const DRAW_ENGINE_NAMES = {nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI'};
+export const DRAW_ENGINE_NAMES = {nai: 'NovelAI', gpt: 'GPT 生圖', comfy: 'ComfyUI'};
 
 // ---------- GPT ----------
 export const OPENAI_BASE = 'https://api.openai.com/v1';
-export const GPT_IMAGE_MODELS = ['gpt-image-2', 'gpt-image-1.5', 'gpt-image-1', 'gpt-image-1-mini', 'dall-e-3'];
+export const GPT_IMAGE_MODELS = ['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2', 'gpt-image-1.5', 'gpt-image-1', 'gpt-image-1-mini', 'dall-e-3'];
 export const GPT_QUALITIES = ['auto', 'low', 'medium', 'high'];
 export const GPT_ORIENTATIONS = ['portrait', 'landscape', 'square'];
-export const defaultGpt = () => ({url: '', model: 'gpt-image-1', quality: 'auto', orientation: 'portrait', ask: true, style: ''});
+export const defaultGpt = () => ({url: '', model: 'gpt-image-2', quality: 'auto', orientation: 'portrait', ask: true, style: ''});
+/** Reference pictures one GPT picture can take (/images/edits takes up to 16). */
+export const GPT_MAX_REFS = 16;
 
 /** A GPT address: '' for OpenAI itself; a relay's address ends at /v1 (a pasted …/images/generations is cut off). */
 export function gptBase(value, pageProtocol = globalThis.location?.protocol) {
   const raw = String(value ?? '').trim();
   if (!raw) return '';
+  const proxy = proxyAddress(raw);
+  if (proxy) { let path = proxy.replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, ''); if (!/\/v\d+$/i.test(path)) path += '/v1'; return path; }
   let url; try { url = new URL(raw); } catch { throw Error('介面地址格式不對，要以 https:// 開頭'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('介面地址格式不對：以 https:// 開頭，不帶 ? 和 #');
   if (url.protocol === 'http:' && pageProtocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('酒館是用 HTTPS 開啟的，瀏覽器不允許連 http:// 的介面，請換成 HTTPS 地址');
@@ -41,6 +48,8 @@ export function normalizeGpt(value) {
   };
 }
 const dalle = model => /^dall-e/i.test(model);
+/** Whether a model takes reference pictures: the GPT image models do (/images/edits); DALL·E 3 does not. */
+export const gptTakesRefs = model => !dalle(model);
 /** The size GPT is asked for: its models take only a few. */
 export function gptSize(model, orientation) {
   if (dalle(model)) return {portrait: '1024x1792', landscape: '1792x1024', square: '1024x1024'}[orientation] || '1024x1024';
@@ -62,32 +71,65 @@ function place(position) {
   if (!(position >= 0)) return '';
   const column = position % 5, row = Math.floor(position / 5);
   const x = ['far left', 'left', 'center', 'right', 'far right'][column], y = row < 2 ? 'upper part' : row > 2 ? 'lower part' : '';
-  return y ? `${x}, ${y} of the picture` : `${x} of the picture`;
+  return y ? `${x}, ${y} of the frame` : `${x} of the frame`;
 }
-/** One English request for GPT from the picture: scene tags, then each person's tags and place in the frame. */
-export function gptPrompt({prompt = '', characters = []} = {}) {
-  const scene = plainTags(prompt), people = characters.map(c => ({tags: plainTags(c.prompt), where: place(c.position)})).filter(c => c.tags);
-  const lines = ['Draw one illustration described by the Danbooru-style tags and short phrases below. Follow them closely; do not add text or captions to the picture.'];
+/** One English request for GPT from the picture: scene tags, then each person's tags and place in the frame. Reference
+ *  pictures go by their order (image 1, image 2 …), each with what the user wrote it is. 角色參考圖 ({role: true}) show
+ *  only what the people look like, and each person says which image is theirs (character.image). */
+export function gptPrompt({prompt = '', characters = [], refs = []} = {}) {
+  const scene = plainTags(prompt), people = characters.map(c => ({tags: plainTags(c.prompt), where: place(c.position), image: c.image > 0 ? c.image : 0})).filter(c => c.tags || c.image);
+  const lines = [refs.length
+    ? 'Draw one illustration described by the Danbooru-style tags and short phrases below. Follow them closely, with no text, no captions, and no watermark.'
+    : 'Draw one illustration described by the Danbooru-style tags and short phrases below. Generate directly from the text description alone; follow it closely, with no text, no captions, and no watermark.'];
+  if (refs.length && refs.every(r => r?.role)) {
+    const each = 'keep their face, hair, eyes and build, and their clothes unless the text says otherwise. Take the scene, pose and art style from the text, not from';
+    lines.push(refs.length === 1 ? `One reference image is attached (image 1). It shows what one of the characters looks like: ${each} the image.`
+      : `${refs.length} reference images are attached in order, image 1 to image ${refs.length}. Each shows what one of the characters looks like: ${each} the images.`);
+    refs.forEach((r, i) => { const label = String(r?.label || '').replace(/\s+/g, ' ').trim(); if (label) lines.push(`Image ${i + 1}: ${label}.`); });
+  } else if (refs.length) {
+    lines.push(refs.length === 1 ? 'One reference image is attached (image 1). Keep the look of the characters, things and style it shows.'
+      : `${refs.length} reference images are attached in order, image 1 to image ${refs.length}. Keep the look of the characters, things and style they show.`);
+    refs.forEach((r, i) => { const label = String(r?.label || '').replace(/\s+/g, ' ').trim(); if (label) lines.push(`Image ${i + 1}: ${label}.`); });
+  }
   if (scene) lines.push('Scene and style: ' + scene + '.');
-  people.forEach((c, i) => lines.push(`Character ${i + 1}${c.where ? ` (${c.where})` : ''}: ${c.tags}.`));
+  people.forEach((c, i) => { const notes = [c.where, c.image ? `the person in image ${c.image}` : ''].filter(Boolean); lines.push(`Character ${i + 1}${notes.length ? ` (${notes.join('; ')})` : ''}: ${c.tags || 'as in the image'}.`); });
   if (people.length > 1) lines.push(`Exactly ${people.length} distinct characters; keep each one's features separate.`);
   return lines.join('\n');
 }
 
+const GPT_NO_REFERENCE = '提示詞引用了參考圖，但這次沒有可用的圖片。請補上參考圖，或把場景、畫風和角色外貌寫成可以直接生圖的文字。';
+// Match instructions that depend on a supplied image. A picture of a reference sheet is a valid text-only prompt.
+function needsGptReference(prompt) {
+  const cleaned = String(prompt || '').replace(/\b(?:character\s+)?reference\s+sheets?\b/gi, '');
+  return /\b(?:attached|uploaded|provided|input|supplied)\s+(?:reference\s+)?(?:image|photo|picture)s?\b/i.test(cleaned)
+    || /\b(?:use|follow|match|matching|keep|preserve|preserving|refer(?:ring)?\s+to|see|based\s+on|as\s+in|like|from|shown\s+in|consistent\s+with|same\s+(?:as|face\s+as|look\s+as|character\s+as))\s+(?:(?:the|an?|this|that)\s+)?(?:reference\s+(?:image|photo|picture)s?|reference\b|(?:image|photo|picture)\s*#?\d+)\b/i.test(cleaned)
+    || /\bthe\s+reference\s+(?:image|photo|picture)s?\b/i.test(cleaned)
+    || /(?:照著|參照|參考|沿用|保持|按(?:照)?|根據|使用|比照|見|以)\s*(?:上面(?:的)?|你上傳的|上傳的|附上的|提供的|原)?\s*(?:參考圖|附圖|上傳圖片|圖\s*[1-9])|(?:參考圖|附圖|上傳的圖)(?:中|裡)(?:的)?/.test(cleaned);
+}
+
 /** Readable GPT error; status kept so the queue can retry a 429. */
-export function gptFailure(status, text, relay = false) {
+export function gptFailure(status, text, relay = false, referenceCount = 0) {
   let detail = '';
   try { const data = JSON.parse(text); detail = String(data?.error?.message || data?.message || data?.error || ''); } catch { detail = String(text || '').trim(); }
   detail = detail.replace(/\s+/g, ' ').slice(0, 240);
-  const who = relay ? '中转' : 'OpenAI';
+  const who = relay ? '中轉' : 'OpenAI';
   const blocked = /moderation|safety|content policy|not allowed|rejected/i.test(detail);
-  const message = status === 401 ? `${who}拒绝了密钥（401）：请检查 GPT 生图的密钥`
-    : status === 403 ? `${who}不允许这次请求（403）${detail ? '：' + detail : ''}。新账号用 gpt-image 可能要先在 OpenAI 后台完成组织验证`
-    : status === 404 ? `${who}返回 404：地址不对，或者没有这个模型（${detail || '没有说明'}）`
-    : status === 429 ? `${who}说请求太多或额度用完了（429）${detail ? '：' + detail : ''}`
-    : status === 400 && blocked ? 'GPT 拒绝画这张（内容审核）：' + detail
-    : status === 400 ? 'GPT 拒绝了这次请求：' + (detail || '参数无效')
-    : `${who}暂时不可用（${status}）${detail ? '：' + detail : ''}`;
+  const missingRef = [400, 422].includes(status)
+    && /reference(?:\s+(?:image|photo|picture))?|參考圖|附圖/i.test(detail)
+    && /did not include|missing|no image|not (?:provided|attached)|please\s+(?:upload|attach|provide|send)|upload\s+(?:the|a)\s+reference|attach\s+(?:the|a)\s+image|未(?:附|提供|上傳)|缺少|請(?:上傳|提供|附上)/i.test(detail);
+  if (missingRef) {
+    const message = referenceCount
+      ? `已在改圖請求中附上 ${referenceCount} 張圖片，但${who}報告缺少參考圖（可能是當前中轉的 /images/edits 介面未把上傳圖片傳給模型，可嘗試清空角色參考圖或更換支援改圖的中轉）。`
+      : `${who}報告缺少參考圖。${GPT_NO_REFERENCE}`;
+    return Object.assign(Error(message), {status});
+  }
+  const message = status === 401 ? `${who}拒絕了金鑰（401）：請檢查 GPT 生圖的金鑰`
+    : status === 403 ? `${who}不允許這次請求（403）${detail ? '：' + detail : ''}。新賬號用 gpt-image 可能要先在 OpenAI 後臺完成組織驗證`
+    : status === 404 ? `${who}返回 404：地址不對，或者沒有這個模型（${detail || '沒有說明'}）`
+    : status === 429 ? `${who}說請求太多或額度用完了（429）${detail ? '：' + detail : ''}`
+    : status === 400 && blocked ? 'GPT 拒絕畫這張（內容稽核）：' + detail
+    : status === 400 ? 'GPT 拒絕了這次請求：' + (detail || '參數無效')
+    : `${who}暫時不可用（${status}）${detail ? '：' + detail : ''}`;
   return Object.assign(Error(message), {status});
 }
 
@@ -98,28 +140,133 @@ const base64Blob = (data, type = 'image/png') => {
 };
 const imageType = format => ({jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', png: 'image/png'})[String(format || 'png').toLowerCase()] || 'image/png';
 
-/** Draws one picture with a GPT image model. Returns a Blob. */
-export async function gptGenerate({fetch = globalThis.fetch, settings, key, prompt, size, signal}) {
+/**
+ * The models the relay (or OpenAI) offers, drawing ones first: names with image, dall-e, imagen, flux, seedream,
+ * banana… Keep other names too: a relay may name its image models its own way.
+ */
+export async function gptModels({fetch = globalThis.fetch, settings, key}) {
+  const base = settings.url || OPENAI_BASE, url = base + '/models';
+  const headers = key ? {Authorization: 'Bearer ' + key} : {};
+  let response, relayed = false;
+  try { response = await fetch(url, {headers}); }
+  catch {
+    relayed = true;
+    try { response = await fetch('/proxy/' + encodeURIComponent(url), {headers, credentials: 'same-origin'}); }
+    catch { throw Error('讀不到模型列表：連不上這個介面，或者它不允許網頁直接訪問（CORS），酒館代理也無法連線。也可以直接在「模型」裡填模型名'); }
+  }
+  const raw = await response.text().catch(() => '');
+  if (relayed && noTavernProxy(raw)) throw Error('讀不到模型列表：這個介面不允許網頁直接訪問（CORS），這個酒館沒有轉發功能（TauriTavern 這類 App 酒館現在沒有）。可以直接在「模型」裡填模型名');
+  if (!response.ok && /CORS proxy is disabled/i.test(raw)) throw Error('讀不到模型列表：介面不允許跨域（CORS），酒館代理尚未開啟。請在 config.yaml 設定 enableCorsProxy: true 後重啟，或直接在「模型」裡填模型名');
+  if (response.status === 401 || response.status === 403) throw Error('讀不到模型列表：金鑰不對或沒有許可權，先儲存金鑰再讀');
+  if (!response.ok) throw Error(`讀不到模型列表（${response.status}）：這個介面可能沒有模型列表，直接在「模型」裡填模型名就行`);
+  let json; try { json = JSON.parse(raw); } catch { throw Error('讀不到模型列表：返回的不是列表，直接在「模型」裡填模型名就行'); }
+  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
+  const names = [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))].sort();
+  const drawing = n => /image|dall-?e|imagen|flux|seedream|banana|kolors|ideogram|recraft|midjourney|\bmj\b|sdxl|stable-?diffusion|cogview|wanx|hunyuan-?image|jimeng/i.test(n);
+  return [...names.filter(drawing), ...names.filter(n => !drawing(n))].slice(0, 500);
+}
+
+// Only an explicit parameter rejection warrants a second generation request. Auth, quota, moderation and
+// ambiguous failures must not cause another paid POST just because the response mentions response_format.
+function rejectsResponseFormat(status, text) {
+  if (![400, 422].includes(status)) return false;
+  let error;
+  try { error = JSON.parse(text)?.error; } catch { error = text; }
+  if (error?.param && error.param !== 'response_format') return false;
+  if (error?.param === 'response_format' && ['unknown_parameter', 'unsupported_parameter'].includes(error.code)) return true;
+  const message = typeof error === 'string' ? error : String(error?.message || '');
+  return /(?:unknown|unrecognized|unexpected|unsupported)\s+(?:request\s+)?(?:parameter|field|argument)\s*[:=]?\s*['"`]?response_format\b|\bresponse_format['"`]?\s+(?:parameter\s+)?(?:is\s+)?(?:not\s+(?:currently\s+)?supported|unsupported)|(?:does not support|doesn't support)\s+(?:the\s+)?(?:parameter\s+)?['"`]?response_format\b|不支援(?:的)?(?:參數)?[:：\s]*['"`]?response_format\b/i.test(message);
+}
+
+async function pictureBlob(response) {
+  const blob = await response.blob();
+  // SillyTavern's proxy can omit Content-Type. Inspect common image signatures instead of rejecting small
+  // valid images, or treating a large HTML error page as a successful picture.
+  const bytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+  const starts = values => values.every((n, i) => bytes[i] === n);
+  const text = String.fromCharCode(...bytes);
+  const type = starts([137, 80, 78, 71, 13, 10, 26, 10]) ? 'image/png'
+    : starts([255, 216, 255]) ? 'image/jpeg'
+    : /^GIF8[79]a/.test(text) ? 'image/gif'
+    : text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP' ? 'image/webp'
+    : text.slice(4, 8) === 'ftyp' && /^avi[fs]$/.test(text.slice(8, 12)) ? 'image/avif' : '';
+  if (!type) throw Error('中轉給的圖片連結沒有取到圖片');
+  return blob.type === type ? blob : new Blob([blob], {type});
+}
+
+async function gptPicture({fetch, url, signal}) {
+  let parsed;
+  try { parsed = new URL(url); } catch { throw Error('中轉給的圖片連結格式不正確'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw Error('中轉給的圖片連結格式不正確');
+  const read = async (target, proxy = false) => {
+    signal?.throwIfAborted();
+    // The generation key belongs to the API, never to the image CDN.
+    const response = await fetch(target, {signal, credentials: proxy ? 'same-origin' : 'omit'});
+    if (!response.ok) {
+      const text = proxy ? await response.text() : '';
+      if (/CORS proxy is disabled/i.test(text)) throw Error('中轉給的是圖片連結，但瀏覽器打不開它（連結不允許跨域）。請在酒館的 config.yaml 裡把 enableCorsProxy 改成 true 再重啟酒館，外掛會通過酒館去取；或者請中轉直接返回圖片資料（b64_json）');
+      throw Error(`中轉給的圖片連結打不開（${response.status}）`);
+    }
+    if (proxy && /html/i.test(response.headers?.get('content-type') || '') && noTavernProxy(await response.clone().text().catch(() => ''))) throw Error('中轉給的是圖片連結，但瀏覽器打不開它（連結不允許跨域），這個酒館沒有轉發功能（TauriTavern 這類 App 酒館現在沒有）：請中轉直接返回圖片資料（b64_json）');
+    return pictureBlob(response);
+  };
+  try { return await read(url); }
+  catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; }
+  // Encode the entire URL: otherwise Express treats a signed CDN query as the proxy's own query and loses it.
+  try { return await read('/proxy/' + encodeURIComponent(url), true); }
+  catch (error) {
+    signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error;
+    if (error instanceof TypeError) throw Error('中轉圖片下載失敗：瀏覽器和酒館代理都無法讀取連結。請檢查網路、連結是否過期，以及酒館是否已開啟 enableCorsProxy；也可以請中轉直接返回 b64_json');
+    throw error;
+  }
+}
+
+/** /images/edits takes multipart: the fields as text and the pictures as files (image for one, image[] for several, as
+ *  OpenAI's own SDK sends them and the common relays read them). */
+function editForm(fields, pictures) {
+  const form = new FormData(), name = pictures.length > 1 ? 'image[]' : 'image';
+  for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+  pictures.forEach((p, i) => { const type = p.type || 'image/png'; form.append(name, base64Blob(p.image, type), `reference-${i + 1}.${type === 'image/jpeg' ? 'jpg' : type.split('/')[1]}`); });
+  return form;
+}
+/** Draws one picture with a GPT image model. Returns a Blob. refs: reference pictures [{image (base64), type}] — with
+ *  them the picture is asked of /images/edits. */
+export async function gptGenerate({fetch = globalThis.fetch, settings, key, prompt, size, refs = [], signal}) {
   if (!key) throw Error('還沒有填寫 GPT 生圖的金鑰');
-  const base = settings.url || OPENAI_BASE, relay = !!settings.url;
+  const base = settings.url || OPENAI_BASE, relay = base !== OPENAI_BASE;
+  const pictures = (refs || []).filter(r => r?.image).slice(0, GPT_MAX_REFS);
+  if (!pictures.length && needsGptReference(prompt)) throw Error(GPT_NO_REFERENCE);
+  if (pictures.length && !gptTakesRefs(settings.model)) throw Error(`${settings.model} 不能帶參考圖：在「參數」裡換成 gpt-image 模型，或者去掉參考圖`);
+  // The tavern's proxy sends a body on as JSON: files do not survive it.
+  if (pictures.length && proxyAddress(base)) throw Error('參考圖要按檔案上傳，酒館的轉發（/proxy/ 開頭的地址）只能轉文字、帶不了圖：用參考圖時，GPT 的介面地址要填直連的中轉');
   const body = {model: settings.model, prompt, n: 1, size};
   if (dalle(settings.model)) { body.response_format = 'b64_json'; if (/dall-e-3/i.test(settings.model)) body.quality = settings.quality === 'high' ? 'hd' : 'standard'; }
   else if (settings.quality !== 'auto') body.quality = settings.quality;
-  let response;
-  try { response = await fetch(base + '/images/generations', {method: 'POST', headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}, body: JSON.stringify(body), signal}); }
-  catch (error) { if (error?.name === 'AbortError') throw error; throw Error(relay ? '連不上中轉：請確認地址正確、中轉允許跨域（CORS）' : '連不上 OpenAI，請檢查網路'); }
-  const text = await response.text().catch(() => '');
-  if (!response.ok) throw gptFailure(response.status, text, relay);
+  // Prefer inline image data from relays, with one compatibility retry on an explicit unsupported parameter.
+  if (relay) body.response_format = 'b64_json';
+  const post = async payload => {
+    signal?.throwIfAborted();
+    const init = pictures.length ? {headers: {Authorization: 'Bearer ' + key}, body: editForm(payload, pictures)} : {headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}, body: JSON.stringify(payload)};
+    try { return await fetch(base + (pictures.length ? '/images/edits' : '/images/generations'), {method: 'POST', ...init, signal}); }
+    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error(relay ? '連不上中轉：請確認地址正確、中轉允許跨域（CORS）' : '連不上 OpenAI，請檢查網路'); }
+  };
+  const read = async response => {
+    try { const text = await response.text(); signal?.throwIfAborted(); return text; }
+    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error('圖片介面的響應讀取中斷，請檢查網路'); }
+  };
+  let response = await post(body), text = await read(response);
+  if (relay && !dalle(settings.model) && rejectsResponseFormat(response.status, text)) {
+    const {response_format: unknown, ...plain} = body;
+    response = await post(plain); text = await read(response);
+  }
+  if (!response.ok) throw gptFailure(response.status, text, relay, pictures.length);
   let data; try { data = JSON.parse(text); } catch { throw Error((relay ? '中轉' : 'OpenAI') + '返回的內容不是圖片資料'); }
   const item = data?.data?.[0];
   if (item?.b64_json) return base64Blob(item.b64_json, imageType(data.output_format));
   if (item?.url) {
     // Some relays answer with a link: fetched here (a link the browser may not open says so).
     if (/^data:image\//.test(item.url)) return base64Blob(item.url.split(',')[1] || '', item.url.slice(5, item.url.indexOf(';')));
-    let picture;
-    try { picture = await fetch(item.url, {signal}); } catch (error) { if (error?.name === 'AbortError') throw error; throw Error('中轉給的是圖片連結，但瀏覽器打不開它（連結不允許跨域）'); }
-    if (!picture.ok) throw Error(`中轉給的圖片連結打不開（${picture.status}）`);
-    return await picture.blob();
+    return gptPicture({fetch, url: item.url, signal});
   }
   throw Error((relay ? '中轉' : 'OpenAI') + '沒有返回圖片' + (data?.error?.message ? '：' + data.error.message : ''));
 }
@@ -135,8 +282,31 @@ export const DEFAULT_COMFY_WORKFLOW = JSON.stringify({
   8: {class_type: 'VAEDecode', inputs: {samples: ['3', 0], vae: ['4', 2]}},
   9: {class_type: 'SaveImage', inputs: {filename_prefix: 'ST-iPhonie', images: ['8', 0]}}
 }, null, 2);
-export const COMFY_LIMITS = {workflow: 300000};
-export const defaultComfy = () => ({url: 'http://127.0.0.1:8188', workflow: '', model: '', vae: '', sampler: 'euler_ancestral', scheduler: 'normal', steps: 28, scale: 6, width: 832, height: 1216, clipSkip: 2, style: ''});
+/**
+ * The same for a model kept on its own (ComfyUI's diffusion_models: anima, Flux and the like), whose text encoder
+ * and VAE are separate files: UNETLoader (or the GGUF loader) + CLIPLoader + VAELoader. The tavern's model list says
+ * which kind a model is ("UNet: …", "GGUF: …"); a checkpoint in the plain loader, or a UNet in it, fails.
+ */
+const unetWorkflow = loader => JSON.stringify({
+  3: {class_type: 'KSampler', inputs: {cfg: '%scale%', denoise: 1, latent_image: ['5', 0], model: ['4', 0], negative: ['7', 0], positive: ['6', 0], sampler_name: '%sampler%', scheduler: '%scheduler%', seed: '%seed%', steps: '%steps%'}},
+  4: loader === 'gguf' ? {class_type: 'UnetLoaderGGUF', inputs: {unet_name: '%model%'}} : {class_type: 'UNETLoader', inputs: {unet_name: '%model%', weight_dtype: 'default'}},
+  5: {class_type: 'EmptyLatentImage', inputs: {batch_size: 1, height: '%height%', width: '%width%'}},
+  6: {class_type: 'CLIPTextEncode', inputs: {clip: ['10', 0], text: '%prompt%'}},
+  7: {class_type: 'CLIPTextEncode', inputs: {clip: ['10', 0], text: '%negative_prompt%'}},
+  8: {class_type: 'VAEDecode', inputs: {samples: ['3', 0], vae: ['11', 0]}},
+  9: {class_type: 'SaveImage', inputs: {filename_prefix: 'ST-iPhonie', images: ['8', 0]}},
+  10: {class_type: 'CLIPLoader', inputs: {clip_name: '%clip%', type: '%clip_type%'}},
+  11: {class_type: 'VAELoader', inputs: {vae_name: '%vae%'}}
+}, null, 2);
+export const COMFY_LOADERS = ['checkpoint', 'unet', 'gguf'];
+/** The built-in workflow for a scheme: the one that loads the kind of model chosen. */
+export const defaultWorkflow = c => c?.loader === 'unet' || c?.loader === 'gguf' ? unetWorkflow(c.loader) : DEFAULT_COMFY_WORKFLOW;
+/** The kind of a model in the tavern's list, from how it names it. */
+export const loaderOf = text => /^UNet:/i.test(String(text || '')) ? 'unet' : /^GGUF:/i.test(String(text || '')) ? 'gguf' : 'checkpoint';
+export const COMFY_LIMITS = {workflow: 300000, presets: 20};
+const COMFY_DEFAULT_PARAMS = {model: '', loader: 'checkpoint', clip: '', clipType: 'stable_diffusion', vae: '', sampler: 'euler_ancestral', scheduler: 'normal', steps: 28, scale: 6, width: 832, height: 1216, clipSkip: 2, denoise: 1};
+export const COMFY_PARAM_KEYS = Object.keys(COMFY_DEFAULT_PARAMS);
+export const defaultComfy = () => ({url: 'http://127.0.0.1:8188', loraTransport: 'tavern', workflow: '', disabledLoras: [], disabledNodes: [], output: '', ...COMFY_DEFAULT_PARAMS, style: '', activeWorkflow: 'default', workflows: [{id: 'default', name: '預設工作流', workflow: '', disabledLoras: [], ...COMFY_DEFAULT_PARAMS}]});
 
 export function comfyUrl(value) {
   const raw = String(value ?? '').trim();
@@ -146,8 +316,26 @@ export function comfyUrl(value) {
   return (url.origin + url.pathname).replace(/\/+$/, '');
 }
 /** The placeholders a workflow uses ("%prompt%" → prompt). */
-export const workflowPlaceholders = text => [...new Set([...String(text).matchAll(/"%([a-z_]+)%"/g)].map(m => m[1]))];
-/** Checks a pasted workflow: API format (File → Export (API)), with "%prompt%" somewhere. */
+export const workflowPlaceholders = text => [...new Set([...String(text).matchAll(/"%([a-z_]+)%"|%(prompt|negative_prompt)%/g)].map(m => m[1] || m[2]))];
+/** Repair a placeholder typed with literal quotes in a ComfyUI text field.
+ * JSON strings already have their own quotes, so an input of "\"%prompt%\"" exports as "\\\"%prompt%\\\"".
+ * Only touch complete quoted placeholders in node inputs; never rewrite ordinary prompt text or metadata.
+ */
+function repairWorkflowPlaceholderQuotes(data) {
+  let changed = false;
+  for (const node of Object.values(data)) {
+    if (!node || typeof node !== 'object' || !node.inputs || typeof node.inputs !== 'object' || Array.isArray(node.inputs)) continue;
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (typeof value !== 'string') continue;
+      const match = /^(['"])(%[a-z_]+%)\1$/.exec(value.trim());
+      if (!match) continue;
+      node.inputs[key] = match[2];
+      changed = true;
+    }
+  }
+  return changed;
+}
+/** Checks and normalizes an imported API workflow, with %prompt% somewhere. */
 export function checkWorkflow(text) {
   const raw = String(text ?? '').trim();
   if (!raw) return '';
@@ -156,21 +344,68 @@ export function checkWorkflow(text) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('工作流格式不對');
   if (Array.isArray(data.nodes) && data.links) throw Error('這是介面格式的工作流：請在 ComfyUI 裡用「匯出 (API)」（Export (API)）重新匯出');
   if (!Object.values(data).some(n => n && typeof n === 'object' && typeof n.class_type === 'string')) throw Error('工作流裡沒有節點（需要 API 格式）');
-  if (!workflowPlaceholders(raw).includes('prompt')) throw Error('工作流裡沒有 "%prompt%"：把正面提示詞那一欄的文字換成 "%prompt%"（帶引號），外掛才知道往哪裡填');
-  return raw;
+  const normalized = repairWorkflowPlaceholderQuotes(data) ? JSON.stringify(data) : raw;
+  if (!workflowPlaceholders(normalized).includes('prompt')) throw Error('工作流裡沒有 %prompt%：請在 ComfyUI 正向提示詞輸入框填寫 %prompt%（不要手動加引號），再匯出 API 格式 JSON');
+  return normalized;
 }
-export function normalizeComfy(value) {
-  const base = defaultComfy(), c = value && typeof value === 'object' ? value : {};
+export function comfyParams(c) {
+  const base = COMFY_DEFAULT_PARAMS;
   const n = (v, min, max, fallback, step = 1) => { const x = Number(v); return Number.isFinite(x) ? Math.min(max, Math.max(min, Math.round(x / step) * step)) : fallback; };
   const word = (v, fallback) => { const s = String(v ?? '').trim(); return s.length <= 300 ? s : fallback; };
   return {
-    url: (() => { try { return comfyUrl(c.url ?? base.url); } catch { return base.url; } })(),
-    workflow: (() => { try { return checkWorkflow(c.workflow); } catch { return ''; } })(),
-    model: word(c.model, ''), vae: word(c.vae, ''), sampler: word(c.sampler, base.sampler) || base.sampler, scheduler: word(c.scheduler, base.scheduler) || base.scheduler,
+    model: word(c.model, ''), loader: COMFY_LOADERS.includes(c.loader) ? c.loader : base.loader, clip: word(c.clip, ''), clipType: word(c.clipType, base.clipType) || base.clipType, vae: word(c.vae, ''), sampler: word(c.sampler, base.sampler) || base.sampler, scheduler: word(c.scheduler, base.scheduler) || base.scheduler,
     steps: n(c.steps, 1, 150, base.steps), scale: n(c.scale, 0, 30, base.scale, .1),
-    width: n(c.width, 64, 4096, base.width, 8), height: n(c.height, 64, 4096, base.height, 8), clipSkip: n(c.clipSkip, 1, 12, base.clipSkip),
-    style: typeof c.style === 'string' ? c.style.slice(0, 64) : ''
+    width: n(c.width, 64, 4096, base.width, 8), height: n(c.height, 64, 4096, base.height, 8), clipSkip: n(c.clipSkip, 1, 12, base.clipSkip), denoise: Number.isFinite(Number(c.denoise)) && c.denoise !== null && c.denoise !== '' ? Math.min(1, Math.max(0, Number(c.denoise))) : base.denoise
   };
+}
+/** Copy a selected preset into the existing fields used by the drawing pipeline. */
+export function applyComfyWorkflow(c, id = c.activeWorkflow) {
+  const p = c.workflows.find(p => p.id === id);
+  if (!p) throw Error('這套工作流已經不在了');
+  c.activeWorkflow = id; c.workflow = p.workflow;
+  c.disabledLoras = [...(p.disabledLoras || [])];
+  c.disabledNodes = [...(p.disabledNodes || [])]; c.output = p.output || '';
+  for (const key of COMFY_PARAM_KEYS) c[key] = p[key];
+  return c;
+}
+export function normalizeComfy(value) {
+  const base = defaultComfy(), c = value && typeof value === 'object' ? value : {}, params = comfyParams(c);
+  const tryOr = (task, fallback) => { try { return task(); } catch { return fallback; } };
+  const legacy = tryOr(() => checkWorkflow(c.workflow), '');
+  let rows = Array.isArray(c.workflows) && c.workflows.length ? c.workflows : null;
+  let active = c.activeWorkflow;
+  if (!rows) {
+    rows = [{...base.workflows[0], ...params}];
+    if (legacy) { rows.push({id: 'legacy', name: '原有工作流', workflow: legacy, ...params}); active = 'legacy'; }
+  }
+  // Settings are repaired, never refused (they come from other versions, other devices and backups): a scheme
+  // whose workflow does not read is left out, a broken or repeated id gets a new one, the built-in default is kept.
+  const ids = new Set(), workflows = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const workflow = tryOr(() => checkWorkflow(row.workflow), null);
+    if (workflow === null) continue;
+    let id = String(row.id || '');
+    if (id === 'default' && workflow) id = '';
+    if (id !== 'default' && !workflow) continue;
+    if (!/^[\w-]{1,64}$/.test(id) || ids.has(id)) id = crypto.randomUUID();
+    ids.add(id);
+    const disabledLoras = workflow ? tryOr(() => normalizeDisabledLoras(workflow, row.disabledLoras || []), []) : [];
+    const sourceWorkflow = row.sourceWorkflow ? tryOr(() => checkWorkflow(row.sourceWorkflow), '') : '';
+    // Nodes switched off and the picture kept: only while those nodes are still in the workflow.
+    const known = workflow && (row.output || row.disabledNodes?.length) ? tryOr(() => JSON.parse(workflow), {}) : {};
+    const disabledNodes = (Array.isArray(row.disabledNodes) ? row.disabledNodes : []).filter(n => typeof n === 'string' && Object.hasOwn(known, n));
+    workflows.push({id, name: id === 'default' ? '預設工作流' : String(row.name || '未命名工作流').trim().slice(0, 60) || '未命名工作流', workflow, disabledLoras, ...(disabledNodes.length ? {disabledNodes} : {}), ...(typeof row.output === 'string' && Object.hasOwn(known, row.output) ? {output: row.output} : {}), ...(sourceWorkflow ? {sourceWorkflow} : {}), ...comfyParams(row)});
+  }
+  const builtIn = workflows.find(p => p.id === 'default') || {...base.workflows[0], ...params};
+  const list = [builtIn, ...workflows.filter(p => p !== builtIn)].slice(0, COMFY_LIMITS.presets);
+  active = list.some(p => p.id === active) ? active : 'default';
+  const selected = list.find(p => p.id === active);
+  // The parameter controls edit the selected scheme through the flat fields.
+  for (const key of COMFY_PARAM_KEYS) if (Object.hasOwn(c, key)) selected[key] = params[key];
+  const out = {url: tryOr(() => comfyUrl(c.url ?? base.url), base.url),
+    loraTransport: c.loraTransport === 'direct' ? 'direct' : 'tavern', style: typeof c.style === 'string' ? c.style.slice(0, 64) : '', workflows: list, activeWorkflow: active};
+  return applyComfyWorkflow(out);
 }
 /** ComfyUI size for a picture's orientation: the configured size, turned or squared to match. */
 export function comfySize(c, orientation) {
@@ -203,15 +438,21 @@ export function comfyPrompt({prompt = '', negative = '', characters = []} = {}) 
 
 /** The workflow with every placeholder filled; a placeholder left over is named so the user can fix the workflow. */
 export function fillWorkflow(text, values) {
-  let out = String(text || DEFAULT_COMFY_WORKFLOW);
-  for (const [name, value] of Object.entries(values)) out = out.replaceAll(`"%${name}%"`, JSON.stringify(value));
+  let out = String(text || defaultWorkflow(values));
+  for (const [name, value] of Object.entries(values)) out = out.replaceAll(`"%${name}%"`, () => JSON.stringify(value));
+  // Words kept around the prompt ("worst quality, %negative_prompt%"), without a comma left hanging when there is nothing to add.
+  if (!values.negative_prompt) out = out.replace(/,\s*%negative_prompt%/g, '');
+  out = out.replace(/%(prompt|negative_prompt)%/g, (mark, name) => Object.hasOwn(values, name) ? JSON.stringify(String(values[name])).slice(1, -1) : mark);
   const left = workflowPlaceholders(out);
   if (left.length) throw Error('工作流裡有外掛不認識的佔位符：' + left.map(x => `%${x}%`).join('、') + '。請在 ComfyUI 裡把它們換成具體的值');
   return out;
 }
 export function comfyValues(c, {prompt, negative, width, height, seed}) {
-  if (!c.model && (!c.workflow || workflowPlaceholders(c.workflow).includes('model'))) throw Error('還沒有選 ComfyUI 的模型：在引擎卡包的 ComfyUI 裡讀取模型列表再選一個');
-  return {prompt, negative_prompt: negative, seed, steps: c.steps, scale: c.scale, width, height, sampler: c.sampler, scheduler: c.scheduler, model: c.model, vae: c.vae, denoise: 1, clip_skip: -c.clipSkip};
+  const used = workflowPlaceholders(c.workflow || defaultWorkflow(c));
+  if (!c.model && used.includes('model')) throw Error('還沒有選 ComfyUI 的模型，請在繪畫 App 的參數裡選擇');
+  if (!c.clip && used.includes('clip')) throw Error('這個模型要單獨載入 CLIP（文本編碼器），請在繪畫 App 的參數裡選擇');
+  if (!c.vae && used.includes('vae')) throw Error('這個模型要單獨載入 VAE，請在繪畫 App 的參數裡選擇');
+  return {prompt, negative_prompt: negative, seed, steps: c.steps, scale: c.scale, width, height, sampler: c.sampler, scheduler: c.scheduler, model: c.model, loader: c.loader, clip: c.clip, clip_type: c.clipType, vae: c.vae, denoise: c.denoise ?? 1, clip_skip: -c.clipSkip};
 }
 
 /** Calls the tavern's ComfyUI proxy. headers: the tavern's request headers (CSRF token). */
@@ -221,7 +462,11 @@ async function tavern(fetch, headers, path, body, signal) {
   catch (error) { if (error?.name === 'AbortError') throw error; throw Error('連不上酒館伺服器'); }
   return response;
 }
-const comfyDown = url => `酒馆连不上 ComfyUI（${url}）：请确认 ComfyUI 开着、地址填的是酒馆所在电脑能打开的地址`;
+const COMFY_UNREACHABLE = /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|error sending request|connection refused|timed out/i;
+// 127.0.0.1 is the device the tavern runs on, which is the phone itself for a tavern installed on a phone.
+const comfyDown = url => `酒館連不上 ComfyUI（${url}）：` + (/^https?:\/\/(127\.|localhost|\[::1\])/i.test(url)
+  ? '127.0.0.1 指酒館所在的裝置。ComfyUI 在別的電腦上時，要填那臺電腦的區域網地址（如 192.168.x.x），ComfyUI 加 --listen，防火牆放行這個埠。'
+  : '請確認 ComfyUI 開著、加了 --listen、防火牆放行了這個埠；用酒館所在的裝置開啟這個地址，能看到 ComfyUI 就是通的。');
 export async function comfyGenerate({fetch = globalThis.fetch, headers = {}, url, workflow, signal}) {
   const response = await tavern(fetch, headers, 'generate', {url, prompt: `{"prompt": ${workflow}}`}, signal);
   const text = await response.text().catch(() => '');
@@ -229,7 +474,9 @@ export async function comfyGenerate({fetch = globalThis.fetch, headers = {}, url
     if (response.status === 404) throw Error('這個酒館沒有 ComfyUI 轉發介面（/api/sd/comfy），請更新酒館');
     if (response.status === 403) throw Error('酒館拒絕了請求（403），請重新整理酒館頁面再試');
     const reason = text.replace(/\s+/g, ' ').trim().slice(0, 300);
-    throw Object.assign(Error(/fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(reason) || !reason ? comfyDown(url) : 'ComfyUI 沒畫成：' + reason), {status: response.status === 429 ? 429 : 0});
+    // The tavern passes on only this much when ComfyUI turns a workflow down; the caller looks for what is missing.
+    if (/^ComfyUI returned an error\.?$/i.test(reason)) throw Object.assign(Error('ComfyUI 沒接受這個工作流，多半是它那邊沒有某個模型或節點'), {refused: true, status: 0});
+    throw Object.assign(Error(COMFY_UNREACHABLE.test(reason) || !reason ? comfyDown(url) : 'ComfyUI 沒畫成：' + reason), {status: response.status === 429 ? 429 : 0});
   }
   let data; try { data = JSON.parse(text); } catch { throw Error('ComfyUI 返回的內容不是圖片'); }
   if (!data?.data) throw Error('ComfyUI 沒有返回圖片（工作流裡要有儲存圖片的節點）');
@@ -241,9 +488,126 @@ export async function comfyCatalog({fetch = globalThis.fetch, headers = {}, url}
   if (ping.status === 404) throw Error('這個酒館沒有 ComfyUI 轉發介面（/api/sd/comfy），請更新酒館');
   if (!ping.ok) throw Error(comfyDown(url));
   const read = async path => { const r = await tavern(fetch, headers, path, {url}); if (!r.ok) return []; try { return await r.json(); } catch { return []; } };
-  const [models, samplers, schedulers] = await Promise.all([read('models'), read('samplers'), read('schedulers')]);
-  return {models: (Array.isArray(models) ? models : []).map(m => typeof m === 'string' ? {value: m, text: m} : {value: String(m.value), text: String(m.text || m.value)}),
-    samplers: (Array.isArray(samplers) ? samplers : []).map(String), schedulers: (Array.isArray(schedulers) ? schedulers : []).map(String)};
+  const [models, samplers, schedulers, vaes] = await Promise.all([read('models'), read('samplers'), read('schedulers'), read('vaes')]);
+  return {models: (Array.isArray(models) ? models : []).map(m => typeof m === 'string' ? {value: m, text: m, loader: 'checkpoint'} : {value: String(m.value), text: String(m.text || m.value), loader: loaderOf(m.text)}),
+    samplers: (Array.isArray(samplers) ? samplers : []).map(String), schedulers: (Array.isArray(schedulers) ? schedulers : []).map(String), vaes: (Array.isArray(vaes) ? vaes : []).map(String)};
+}
+/** Native node metadata; no third-party manager. Direct mode never sends tavern headers or cookies. */
+export async function comfyLoras({fetch = globalThis.fetch, url, transport = 'tavern', signal}) {
+  const data = await comfyNode({fetch, url, transport, signal, node: 'LoraLoader', what: 'LoRA 列表'});
+  const spec = data?.LoraLoader?.input?.required?.lora_name;
+  const names = Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options;
+  if (!Array.isArray(names) || names.some(n => typeof n !== 'string')) throw Error('ComfyUI 沒有返回原生 LoraLoader 檔案列表，請檢查版本和節點是否正常');
+  return [...new Set(names.filter(n => n && n.length <= 1000))].sort((a, b) => a.localeCompare(b));
+}
+/** CLIPLoader's files and types, for a model loaded on its own ({clips, types}). The tavern has no endpoint for it. */
+export async function comfyClips({fetch = globalThis.fetch, url, transport = 'tavern', signal}) {
+  const data = await comfyNode({fetch, url, transport, signal, node: 'CLIPLoader', what: 'CLIP 列表'});
+  const req = data?.CLIPLoader?.input?.required || {};
+  const list = spec => (Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options || []).filter(n => typeof n === 'string' && n && n.length <= 1000);
+  return {clips: [...new Set(list(req.clip_name))].sort((a, b) => a.localeCompare(b)), types: [...new Set(list(req.type))]};
+}
+async function comfyNode({fetch, url, transport, signal, node, what}) {
+  return (await comfyJson({fetch, url, transport, signal, what, path: '/object_info/' + encodeURIComponent(node)})).data;
+}
+/** Reads JSON from ComfyUI the way chosen, then the other way: {data, way}. Reports why the chosen way failed. */
+async function comfyJson({fetch, url, transport, path, signal, what}) {
+  if (!['tavern', 'direct'].includes(transport)) throw Error(what + '讀取方式無效');
+  let first;
+  for (const way of transport === 'direct' ? ['direct', 'tavern'] : ['tavern', 'direct']) {
+    try { return {data: await comfyRead({fetch, endpoint: comfyUrl(url) + path, direct: way === 'direct', signal, what}), way}; }
+    catch (error) { if (signal?.aborted || error.empty) throw error; first ??= error; }
+  }
+  throw first;
+}
+async function comfyRead({fetch, endpoint, direct, signal, what}) {
+  // AbortSignal.any / .timeout are missing on older iPhones (Safari before 17.4): one controller does both.
+  const control = new AbortController(), timer = setTimeout(() => control.abort(), 15000);
+  if (signal) { if (signal.aborted) control.abort(); else signal.addEventListener('abort', () => control.abort(), {once: true}); }
+  const combined = control.signal;
+  let response;
+  // The tavern's proxy route drops a query and decodes once: such an address goes whole, encoded.
+  const proxied = '/proxy/' + (/[?%]/.test(endpoint) ? encodeURIComponent(endpoint) : endpoint);
+  try { response = await fetch(direct ? endpoint : proxied, {method: 'GET', credentials: direct ? 'omit' : 'same-origin', headers: {Accept: 'application/json'}, signal: combined}); }
+  catch (error) {
+    clearTimeout(timer);
+    if (signal?.aborted) throw error;
+    throw Error(direct ? `瀏覽器讀不到 ComfyUI 的${what}：請檢查地址和跨域設定。手機不能用電腦的 127.0.0.1，可改用酒館代理；也可手填檔名。` : `酒館代理讀不到${what}：請檢查 ComfyUI 地址和連線；也可手填檔名。`);
+  }
+  clearTimeout(timer);
+  const text = await response.text();
+  if (!direct && noTavernProxy(text)) throw Error('這個酒館沒有轉發功能（TauriTavern 這類 App 酒館現在沒有）：讀取方式選瀏覽器直連，ComfyUI 要允許跨域；也可以先手填檔名。');
+  if (!response.ok) {
+    if (!direct && /CORS proxy is disabled/i.test(text)) throw Error('酒館代理尚未開啟：在酒館 config.yaml 設定 enableCorsProxy: true 後重啟，或選擇瀏覽器直連。也可以先手填檔名。');
+    // ComfyUI's answer until the first workflow is saved: its folder does not exist yet. Asking another way says the same.
+    throw Object.assign(Error(`${what}讀取失敗（HTTP ${response.status}），請檢查連線方式和 ComfyUI 地址；也可手填檔名。`), {empty: /directory not found/i.test(text)});
+  }
+  try { return JSON.parse(text); } catch { throw Error(what + '介面返回的不是 JSON，請檢查地址是否指向 ComfyUI'); }
+}
+/**
+ * ComfyUI's steps while a picture is drawn, from its own socket (the tavern's proxy carries none). Best effort: from a
+ * device that cannot reach ComfyUI, or an https page, there are simply no steps to show. Answers the way to stop.
+ */
+export function comfyProgress({url, onStep, Socket = globalThis.WebSocket}) {
+  let socket;
+  try {
+    const address = new URL(comfyUrl(url));
+    address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:';
+    address.pathname = address.pathname.replace(/\/$/, '') + '/ws';
+    address.search = '?clientId=' + crypto.randomUUID();
+    socket = new Socket(address.href);
+  } catch { return () => {}; }
+  socket.addEventListener('message', event => {
+    if (typeof event.data !== 'string') return;
+    try { const message = JSON.parse(event.data); if (message.type === 'progress' && message.data?.max > 1) onStep(message.data.value, message.data.max); } catch { /* not a message for us */ }
+  });
+  socket.addEventListener('error', () => {});
+  return () => { try { socket.close(); } catch { /* already gone */ } };
+}
+/** What ComfyUI says of some node types: {specs: {type: spec}, way}. Types it does not know are left out. */
+export async function comfySpecs({fetch = globalThis.fetch, url, transport = 'tavern', types = [], signal}) {
+  const todo = [...new Set(types)], specs = {};
+  if (!todo.length) return {specs, way: transport};
+  const one = async (type, route) => { const read = await comfyJson({fetch, url, transport: route, signal, what: '節點資訊', path: '/object_info/' + encodeURIComponent(type)}); if (read.data?.[type]) specs[type] = read.data[type]; return read.way; };
+  // The first answer settles the route: a tavern without the proxy is asked once, not for every node.
+  const way = await one(todo.shift(), transport);
+  const worker = async () => { while (todo.length) { const type = todo.shift(); try { await one(type, way); } catch (error) { if (signal?.aborted) throw error; } } };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return {specs, way};
+}
+/** The workflows saved in ComfyUI itself (its 工作流 list): names under user/…/workflows, newest first. */
+export async function comfySavedList({fetch = globalThis.fetch, url, transport = 'tavern', signal}) {
+  let data;
+  try { ({data} = await comfyJson({fetch, url, transport, signal, what: '工作流列表', path: '/api/userdata?dir=workflows&recurse=true&split=false&full_info=true'})); }
+  catch (error) { if (error.empty) return []; throw error; }
+  const rows = (Array.isArray(data) ? data : []).map(r => typeof r === 'string' ? {path: r, modified: 0} : {path: String(r?.path || ''), modified: Number(r?.modified) || 0});
+  return rows.filter(r => /\.json$/i.test(r.path) && !/(^|\/)\./.test(r.path)).sort((a, b) => b.modified - a.modified).map(r => r.path);
+}
+export async function comfySavedRead({fetch = globalThis.fetch, url, transport = 'tavern', name, signal}) {
+  const {data} = await comfyJson({fetch, url, transport, signal, what: '工作流', path: '/api/userdata/' + encodeURIComponent('workflows/' + name)});
+  return JSON.stringify(data);
+}
+/** What ComfyUI drew lately, newest first: [{id, graph}], the very workflow of each run, in the API's form. */
+export async function comfyRecent({fetch = globalThis.fetch, url, transport = 'tavern', limit = 20, signal}) {
+  const {data} = await comfyJson({fetch, url, transport, signal, what: '最近畫過的圖', path: '/history?max_items=' + limit});
+  return Object.entries(data && typeof data === 'object' ? data : {}).filter(([, h]) => h?.status?.status_str !== 'error' && h?.prompt?.[2]).map(([id, h]) => ({id, number: Number(h.prompt[0]) || 0, graph: h.prompt[2]})).sort((a, b) => b.number - a.number);
+}
+/**
+ * Puts a picture into ComfyUI's input folder, from the browser (the tavern's proxy cannot carry a file). Without
+ * ComfyUI's cross-origin setting the answer cannot be read, but a ComfyUI opened to the network still takes the file.
+ */
+export async function comfyUpload({fetch = globalThis.fetch, url, blob, name, signal}) {
+  const endpoint = comfyUrl(url) + '/upload/image', form = () => { const f = new FormData(); f.append('image', blob, name); f.append('overwrite', 'true'); return f; };
+  let response;
+  try { response = await fetch(endpoint, {method: 'POST', body: form(), credentials: 'omit', signal}); }
+  catch (error) {
+    if (signal?.aborted) throw error;
+    try { await fetch(endpoint, {method: 'POST', body: form(), mode: 'no-cors', credentials: 'omit', signal}); return name; }
+    catch { throw Error('這臺裝置傳不到 ComfyUI：可以把圖放進 ComfyUI 的 input 資料夾，再選檔名'); }
+  }
+  if (!response.ok) throw Error(`ComfyUI 沒收下這張圖（HTTP ${response.status}）：可以把圖放進 ComfyUI 的 input 資料夾，再選檔名`);
+  const saved = await response.json().catch(() => ({}));
+  return saved.name ? (saved.subfolder ? saved.subfolder + '/' : '') + saved.name : name;
 }
 /** The workflows saved in the tavern (its image generation settings): names, and one's text. */
 export async function tavernWorkflows({fetch = globalThis.fetch, headers = {}}) {

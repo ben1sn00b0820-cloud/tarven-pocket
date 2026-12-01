@@ -5,6 +5,7 @@ const KEY = 'tavern_pocket_v3';
 export const IMAGE_PRESET_FORMAT = 'tavern-pocket-image-presets';
 export const IMAGE_PRESET_LIMITS = Object.freeze({presets: 50, bytes: 1048576, name: 80, artist: 10000, positive: 12000, negative: 12000});
 const PARAMS = new Set(['width', 'height', 'steps', 'scale', 'sampler', 'schedule', 'seed', 'cfgRescale', 'variety']);
+const DRAW_PARAM_KEYS = new Set([...Object.keys(normalizeDrawParams(defaultDrawParams())), 'uncondScale', 'inpaintStrength']);
 const clone = value => structuredClone(value);
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -29,7 +30,8 @@ export function validateImageParams(value = {}) {
   const result = {};
   for (const [key, val] of Object.entries(value)) {
     if (key === 'model') { model(val); continue; }
-    if (!PARAMS.has(key)) fail(`不支援的生圖參數：${String(key).slice(0, 50)}。`);
+    // Newer drawing parameters (upstream NovelAI options such as effort) stay with the drawing app, not the photo preset.
+    if (!PARAMS.has(key)) { if (DRAW_PARAM_KEYS.has(key)) continue; fail(`不支援的生圖參數：${String(key).slice(0, 50)}。`); }
     if (key === 'sampler' || key === 'schedule') {
       if (!(key === 'sampler' ? NAI_SAMPLERS : NAI_SCHEDULES).includes(val)) fail(key === 'sampler' ? 'NovelAI 取樣器無效。' : 'NovelAI 排程器無效。');
     } else if (key === 'variety') {

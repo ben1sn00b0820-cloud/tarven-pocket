@@ -1,15 +1,24 @@
 // Client for the shared queue service (cloud-queue/worker.js, deployed by the user on Cloudflare).
 // Everyone who shares one NovelAI account uses the same service address and room code; before each NovelAI request
 // the plugin takes a turn in the room and gives it back afterwards. Only the room code, a random ticket and a short
-// label ("正文图片") are sent — never the NovelAI key, prompts or pictures.
+// label ("正文圖片") are sent — never the NovelAI key, prompts or pictures.
 import {sha256Hex as hashHex} from './hash.js';
 
 const POLL_MS = 2000, RENEW_MS = 20000;
+async function queueJson(response, signal) {
+  try { return await response.json(); }
+  catch {
+    if (signal?.aborted) throw stop();
+    throw Error('雲端佇列返回的不是有效 JSON，請檢查佇列地址和服務狀態');
+  }
+}
 const stop = () => Object.assign(Error('已取消'), {cancelled: true});
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) { reject(stop()); return; }
-  const timer = setTimeout(resolve, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(timer); reject(stop()); }, {once: true});
+  const onAbort = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); reject(stop()); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  timer.unref?.();
+  signal?.addEventListener('abort', onAbort, {once: true});
 });
 
 /** A room code friends can share: 24 letters and digits. */
@@ -37,7 +46,7 @@ export class CloudQueue {
       throw Error('連不上雲端佇列，請檢查地址和網路');
     }
     if (!response.ok) throw Error(`雲端佇列出錯（${response.status}）`);
-    return response.json();
+    return queueJson(response, signal);
   }
   /** Current state of the room: {length, busy, holder, cooldown}. */
   status(signal) { return this.call({op: 'status'}, signal); }
@@ -61,6 +70,7 @@ export class CloudQueue {
       throw error;
     }
     const timer = setInterval(() => this.call({op: 'renew', ticket}).catch(() => {}), this.renew);
+    timer.unref?.();
     let done = false;
     return {
       ticket,
@@ -74,7 +84,7 @@ export class CloudQueue {
   }
 }
 
-// ---------- Queues that group people by their NovelAI key (the 智绘姬 / st-chatu8 queue protocol) ----------
+// ---------- Queues that group people by their NovelAI key (the 智繪姬 / st-chatu8 queue protocol) ----------
 // Such a service needs no room code: everyone whose key has the same SHA-256 lands in the same line.
 // Sent: that hash, a random id for this browser and a random id per picture. The key itself never leaves.
 
@@ -104,7 +114,7 @@ export class KeyHashQueue {
       throw Error('連不上雲端佇列，請檢查地址和網路');
     }
     if (!response.ok) throw Error(`雲端佇列出錯（${response.status}）`);
-    return response.json();
+    return queueJson(response, signal);
   }
   async hash() {
     const hash = await this.keyHash();

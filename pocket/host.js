@@ -212,7 +212,14 @@ export function createPocketHost({context,backend,notice=()=>{},openStateEditor,
   const result=await backend.sendPaid(threadId,{kind:event.action,amount:event.amount,text:event.text,paymentId},{isCurrent:()=>alive&&sourceScope(context())===scope&&context().chatMetadata===c.chatMetadata});
   check(c,scope);await syncNow();return result;
  }
+ let syncRun=null,syncAgain=false,syncRetry=false;
  async function syncNow({retryNarrative=false}={}){
+  syncRetry||=retryNarrative;
+  if(syncRun){syncAgain=true;return syncRun;}
+  syncRun=(async()=>{try{do{syncAgain=false;const retry=syncRetry;syncRetry=false;await syncOnce({retryNarrative:retry});}while(syncAgain&&alive);}finally{syncRun=null;}})();
+  return syncRun;
+ }
+ async function syncOnce({retryNarrative=false}={}){
   const scope=sourceScope(context()),changed=scope!==photoScope;photoSyncs++;
   try{await memory.importWallet();await narrativeMemory.sync({retryErrors:retryNarrative});await source.sync();if(!alive||scope!==sourceScope(context()))return;
    if(changed){await photos.baseline();await activity.baseline();photoScope=scope;}else{await photos.autoReceive();await activity.sync();}
