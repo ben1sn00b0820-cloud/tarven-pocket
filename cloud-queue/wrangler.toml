@@ -1,4 +1,4 @@
-# ST-iPhonie shared NovelAI queue. Deploy with `npx wrangler deploy` from this folder (see 部署说明.md).
+# ST-iPhonie shared NovelAI queue. Deploy with `npx wrangler deploy` from this folder (see 部署說明.md).
 name = "st-iphonie-queue"
 main = "worker.js"
 compatibility_date = "2025-09-01"

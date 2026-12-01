@@ -2,6 +2,16 @@
 // but the copies handed to the model can leave the tags out, so users need no regex of their own.
 import {cleanNarrativeText} from './narrative-text.js';
 import {withoutPictures} from './draw.js';
+import {withoutSounds} from './sounds.js';
+import {withoutOutfits} from './wardrobe.js';
+
+/**
+ * A message of the story: also one hidden from the model (/hide, or a summary plugin hiding old floors marks it
+ * is_system), which can still be listened to and watched again; not the tavern's own notes (they carry extra.type).
+ */
+export const storyMessage = m => !!m && (!m.is_system || !m.extra?.type);
+/** A character's reply of the story (hidden ones too). */
+export const storyReply = m => storyMessage(m) && !m.is_user;
 
 /** A reply with each voiced line turned back into its translation: “你好”<tts>A|calm|Hello</tts> → “你好”. */
 export function withoutVoice(message, formats = []) {
@@ -11,10 +21,10 @@ export function withoutVoice(message, formats = []) {
 /**
  * The chat for one story request, changed in place by replacing messages (never mutating them).
  * pictures: drop picture blocks. voice: drop voice tags; keepLatest leaves the newest reply that has voice lines
- * as it is, so the model still sees one example of the format.
+ * as it is, so the model still sees one example of the format. sounds: drop 音效 tags (the rule says how to write them).
  */
-export function outgoingChat(chat, {pictures = true, voice = true, keepLatest = false, formats = []} = {}) {
-  if (!Array.isArray(chat) || (!pictures && !voice)) return chat;
+export function outgoingChat(chat, {pictures = true, voice = true, keepLatest = false, formats = [], sounds = true, outfits = true} = {}) {
+  if (!Array.isArray(chat) || (!pictures && !sounds && !outfits && !voice)) return chat;
   const voiced = m => !m?.is_user && typeof m?.mes === 'string' && withoutVoice(m.mes, formats) !== m.mes;
   let keep = -1;
   if (voice && keepLatest) for (let i = chat.length - 1; i >= 0; i--) if (voiced(chat[i])) { keep = i; break; }
@@ -22,7 +32,9 @@ export function outgoingChat(chat, {pictures = true, voice = true, keepLatest = 
     const m = chat[i];
     if (typeof m?.mes !== 'string') continue;
     let mes = m.mes;
-    if (pictures && /<img\b/i.test(mes)) mes = withoutPictures(mes);
+    if (pictures && /<(?:i-img|img)(?=[\s/>])/i.test(mes)) mes = withoutPictures(mes);
+    if (outfits && /<outfit\b/i.test(mes)) mes = withoutOutfits(mes);
+    if (sounds && /<(?:sfx|ambience)\b/i.test(mes)) mes = withoutSounds(mes);
     if (voice && i !== keep) mes = withoutVoice(mes, formats);
     if (mes !== m.mes) chat[i] = {...m, mes};
   }

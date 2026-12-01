@@ -110,7 +110,7 @@ test('automatic queue stays bounded at 12 received pictures and overflowing desc
 
 test('backend forces NovelAI parameters, key and queue without changing selected GPT engine', async () => {
   const backend = Object.create(TTSBackend.prototype), calls = [], state = {draw: {engine: 'gpt', params: {...defaultDrawParams(), seed: 123}, guard: false, relay: {url: ''}, gpt: {}}};
-  Object.assign(backend, {settings: state, closed: false, subscription: null, novelai: {configured: true, generate: async (body) => {calls.push(body); return new Blob(['png'], {type: 'image/png'});}}, library: {addPhoto: async () => ({id: 'native-result'})}, drawQueue: {add: job => {assert.equal(job.engine, 'nai'); return job.task(new AbortController().signal);}}, emit: () => {}, vibePlan: () => ({used: [], encode: 0, extra: 0})});
+  Object.assign(backend, {settings: state, closed: false, subscription: null, novelai: {configured: true, generate: async (body) => {calls.push(body); return new Blob(['png'], {type: 'image/png'});}}, library: {addPhoto: async () => ({id: 'native-result'})}, ledger: {image() {}}, drawQueue: {add: job => {assert.equal(job.engine, 'nai'); return job.task(new AbortController().signal);}}, emit: () => {}, vibePlan: () => ({used: [], encode: 0, extra: 0})});
   const result = await backend.generateImage({engine: 'nai', prompt: '1boy, grey jacket', allowPaid: true});
   assert.equal(result.engine, 'nai'); assert.equal(calls[0].model, state.draw.params.model); assert.equal(result.photoId, 'native-result'); assert.equal(state.draw.engine, 'gpt');
   backend.novelai.configured = false; await assert.rejects(backend.generateImage({engine: 'nai', prompt: 'photo', allowPaid: true}), /NovelAI/); assert.equal(calls.length, 1);

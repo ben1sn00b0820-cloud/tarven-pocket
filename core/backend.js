@@ -1,36 +1,83 @@
 import {worldText} from './world.js';
 import {setWorldMode,WORLD_MODES} from './world.js';
+import {mergeVoiceModels, voiceModelId} from './model-catalog.js';
+import {TextTasks} from './text-tasks.js';
+import {withProxyHeaders, noTavernProxy} from './proxy-url.js';
+import { ownBlob } from './compat.js';
+import { normalizeNarration, NARRATOR } from './narration.js';
+import {RequestLog} from './request-log.js';
+import {PROMPT_BLOCKS, normalizePromptRules} from './prompt-rules.js';
+import { actorActions, normalizeVn, spriteRequest, castFiles, moveCastFiles } from './vn.js';
+import { currentModel } from './model-files.js';
 import { MomentStore } from './moments-store.js';
+import { isGoMusic, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
+import { MUSIC_LIMITS, normalizeMusic, normalizeSource, validateSource, readSearch, readGroups, paged, PAGE_WAYS, withPages, songKey, readLink, missingLink, trialOnly, asChina, playable, onTavern, isAudio, fill as fillSource, songRow, sameFile, lyricOwner, bestMatch, matchScore, pick as pickPath, GROUP_KINDS } from './music.js';
 import { AppStore } from './app-store.js';
-import { FORUM_LIMITS, buildForumRequest, cleanPost as cleanForumPost, cleanReply as cleanForumReply, startingHeat } from './forum.js';
+import { ASSISTANT_LIMITS, ASSISTANT_IMAGE_SLOT, normalizeAssistant, validateAssistantPatch, assistantId, assistantMessage, assistantMeta, assistantThoughts, assistantClip, assistantFirstTitle, assertAssistantThread, assistantSummary } from './assistant.js';
+import { FORUM_LIMITS, normalizeForum, buildForumRequest, cleanPost as cleanForumPost, cleanReply as cleanForumReply, startingHeat } from './forum.js';
 import { buildPeekRequest, cleanPeek, peekId } from './peek.js';
 import { normalizeMoments, buildMomentsRequest } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
-import { normalizeText, activeText, customRequest, listModels, streamText, asMessages, TEXT_PRESET_ID } from './llm.js';
-import { normalizeSync, runSync, SYNC_PARTS } from './sync.js';
-import { BACKUP_PARTS, PART_STORES, writeBackup, readBackup, sealKeys, openKeys } from './backup.js';
-import { WALLET_LIMITS, PREMIUM, DECOR_KINDS, SHOP_GIFTS, LEDGER_KINDS, premiumOf, decorKey, cents, yuan, shopGifts, normalizeGift, validateGift, walletAmount, purchaseItem } from './wallet.js';
-import { DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_QUALITIES, normalizeGpt, gptBase, gptSize, gptPrompt, gptGenerate, normalizeComfy, comfyUrl, checkWorkflow, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW } from './image-engines.js';
+import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
+import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
+import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
+import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
+import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS } from './sync.js';
+import { normalizePool } from './auto-voice.js';
+import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
+import { BACKUP_PARTS, PART_STORES, ROW_PARTS, fieldsOf, writeBackup, readBackup, rowJSON, withBlobs, sealKeys, openKeys } from './backup.js';
+import { lookPictures, lookThumb } from './looks.js';
+import { DRAWN_SOURCES, FAVORITES, ALBUM_LIMITS, albumName, albumsInOrder } from './albums.js';
+import { paintStore } from './paint-store.js';
+import { Ledger } from './ledger.js';
+import {writeWardrobePack, readWardrobePack, compareWardrobePack} from './wardrobe-pack.js';
+import { cleanItem, cleanSet, cleanWear, sameWardrobeDrawing, WARDROBE_LIMITS, WARDROBE_KINDS, CATEGORY_DOC, categoryName, wardrobeCategories, candidateRefs, wardrobePhotos, nextWardrobePhotos } from './wardrobe.js';
+import { FishMcp } from './fish-mcp.js';
+import {fishTavernProxy} from './fish-transport.js';
+import {fishAudioProxy} from './fish-audio.js';
+import { cleanTheater, GENERATOR_LIMITS } from './generator.js';
+import { WALLET_LIMITS, PREMIUM, DECOR_KINDS, LEDGER_KINDS, premiumOf, decorKey, cents, yuan, shopGifts, normalizeGift, validateGift, walletAmount, purchaseItem } from './wallet.js';
+import { gptModels, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_QUALITIES, GPT_MAX_REFS, gptBase, gptSize, gptPrompt, gptGenerate, comfyUrl, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, comfyLoras, comfyClips, comfyProgress, defaultWorkflow, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW, COMFY_PARAM_KEYS } from './image-engines.js';
+import {activeLoraWorkflow} from './comfy-loras.js';
+import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, freshState } from './state.js';
-import { normalizeRoute, switchRouteEngine, removeRoute } from './routes.js';
-import { DEFAULT_FORMAT, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
-import { TTSParameters } from './parameters.js';
+import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore } from './routes.js';
+import { cleanAddress, reachService, explainReach, detectService, scanTargets, findVoiceList, voiceIsName, API_PROBES } from './custom-detect.js';
+import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
+import { arrangeRows, tidyGroups } from './layers.js';
+import { fetchWebHtml, fetchWebAsset, fetchVideoTranscript, parseWebDocument, searchWeb } from './web-client.js';
+import { DEFAULT_FORMAT, builtinVoiceFormat, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
+import { normalizeMarks, withMarks } from './voice-fx.js';
+import { TTSParameters, FISH_API, tauriTavern } from './parameters.js';
 import { KeyStore, keyTail, validateKey, parseTextKeys, joinTextKeys } from './keys.js';
+const hintTail = key => key ? keyTail(key) || '••••' : '';
 import { Providers } from './providers.js';
 import { AudioCache } from './cache.js';
+import { installDrawSettings, sweepRoleRefs } from './backend-draw.js';
+import { installSongs, songFacade } from './backend-song.js';
+import {BookshelfStore} from './bookshelf.js';
+import { SONG_KEYS } from './song-engines.js';
+import { createStorageBudget } from './storage-budget.js';
+
 import { LocalLibrary, PHONE_APPS, PHONE_WALLPAPERS, PHONE_GLYPHS, PHONE_SKINS } from './library.js';
-import { NovelAIClient, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SCHEDULES, buildImageRequest, guardParams, isFree, isV5, normalizeDrawParams } from './novelai.js';
-import { PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, PRESET_REV as DRAW_PRESET_REV, drawPromptPlan, planRequest, validateDrawPreset, normalizeDraw, defaultDraw, normalizeVibeSettings } from './draw.js';
-import { defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars } from './chat.js';
-import { ChatStore, money } from './chats.js';
+import { makeThumb, makePreview, packPicture } from './thumbnail.js';
+import { NovelAIClient, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SCHEDULES, buildImageRequest, ucPresets, qualityPresets, upscaleBody, isV5, referenceTitle, activeReferences, augmentBody, upscaleBy, UPSCALE_MAX, DIRECTOR_TOOLS } from './novelai.js';
+import { PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCast, defaultDraw, normalizeVibeSettings, applyImageConnection, tavernPicture } from './draw.js';
+import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
+import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions } from './chat.js';
+import { normalizeWebSearch } from './web-share.js';
+import { normalizePets } from './pets.js';
+import { ChatStore, money, currentDm, searchThreads } from './chats.js';
 import {parseSpiritAmount, parseSpiritText, formatSpiritAmount, addWalletAmount, legacyWalletAmount} from './currency.js';
 import { deletedContactNames, isContactDeleted, forgetContact, restoreContact as restoreContactRecord } from './contact-book.js';
 import { DrawQueue } from './draw-queue.js';
 import { CloudQueue, KeyHashQueue, newRoomCode, validRoom, sha256Hex } from './cloud-queue.js';
-import { vibeKey, readVibeFile, imageVibe, mergeVibe, encodingFor, withEncoding, vibeSummary, vibeParameters, singleFile, bundleFile, chatu8File, strength as vibeStrength, MAX_FREE_VIBES, VIBE_ANLAS } from './vibes.js';
+import { vibeKey, vibeMode, vibeReady, readVibeFile, imageVibe, encodingVibe, mergeVibe, encodingFor, withEncoding, vibeSummary, vibeParameters, rawVibeParameters, encodingsOnly, embedVibeFile, embeddedVibeFile, singleFile, bundleFile, chatu8File, extracted as vibeExtracted, strength as vibeStrength, MAX_FREE_VIBES } from './vibes.js';
+/** musicFetch's answer when a 取歌地址 gave the song itself. */
+const AUDIO = Symbol('audio');
 
 export const BACKEND_API_VERSION = '1.0.0';
-const ENGINES = ['fish', 'mini', 'eleven', 'mimo'];
+const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
 /** A small JPEG data URI of a base64 picture, for the vibe list; '' where pictures cannot be drawn (no canvas). */
 async function vibeThumbnail(base64) {
     try {
@@ -42,12 +89,57 @@ async function vibeThumbnail(base64) {
         return canvas.toDataURL('image/jpeg', 0.82);
     } catch { return ''; }
 }
+/**
+ * A vibe's picture kept small: the long side at most 1024px, as JPEG. The picture is only sent again to encode it for
+ * another model or 提取資訊量 (encodings already made are kept as they are), and a full-size PNG kept as base64 took
+ * 1–2 MB a vibe. Returns the base64 unchanged when it is small already, when this one is not smaller, or without a canvas.
+ */
+async function smallVibeImage(base64) {
+    try {
+        if (!base64 || base64.length < 300 * 1024 || typeof createImageBitmap !== 'function' || !globalThis.document?.createElement) return base64;
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))]));
+        const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const g = canvas.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
+        const small = canvas.toDataURL('image/jpeg', 0.92).replace(/^data:[^,]*,/, '');
+        return small && small.length < base64.length * 0.8 ? small : base64;
+    } catch { return base64; }
+}
+/** A vibe's picture as V3 takes it: fitted whole into 448×448 on black, as a PNG. Unchanged where there is no canvas. */
+async function rawVibeImage(base64) {
+    try {
+        if (typeof createImageBitmap !== 'function' || !globalThis.document?.createElement) return base64;
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))]));
+        const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), scale = Math.min(448 / bitmap.width, 448 / bitmap.height), w = bitmap.width * scale, h = bitmap.height * scale;
+        canvas.width = canvas.height = 448;
+        g.fillStyle = '#000'; g.fillRect(0, 0, 448, 448);
+        g.drawImage(bitmap, (448 - w) / 2, (448 - h) / 2, w, h); bitmap.close?.();
+        return canvas.toDataURL('image/png').replace(/^data:[^,]*,/, '');
+    } catch { return base64; }
+}
+/** The card a role was first met in (a 按聊天 mark, card#save, is not a card). */
+const firstCard = route => (Array.isArray(route.cards) ? route.cards.find(k => !k.includes('#')) : '') || '';
 const clone = value => structuredClone(value);
+// a 歌單 the user made was deleted meanwhile (in another tab, say)
+// Which documents of the apps' stores make up a part of a backup and of 儲存到酒館 (畫畫的作品 has a store of its own).
+const PART_KINDS = Object.freeze({ forum: ['forum', 'forum-hot'], peek: ['peek'], ledger: ['ledger'], wardrobe: WARDROBE_KINDS, theater: ['theater'], looks: ['look'], albums: ['album'], music: ['song', 'playlist', 'heard', 'draft'], sounds: ['sound'], games: ['gamesave'] });
+// the 大遊戲 whose saves the phone keeps (方塊世界's worlds are too big to carry; they stay in the browser)
+const GAME_SAVES = Object.freeze(['antarctic']);
+// The tavern takes 500 MB a request, and a file goes as base64.
+const tooBigToSync = work => (work?.bytes || 0) > 300 * 1024 * 1024;
+const listGone = error => { throw error?.code === 'MISSING' ? Error('這個歌單已經刪掉了') : error; };
+const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
+    memory: docs.find(row => row.id === bookId(thread.id) && row.memoryRevision === (thread.memoryRevision || 0)) || null,
+})));
 const engineCheck = engine => { if (!ENGINES.includes(engine)) throw Error('引擎無效'); };
 // Keys cover the voice engines, NovelAI for drawing, and llm (the phone's own text model).
-const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt') engineCheck(engine); };
-const modelCheck = (engine, model) => { engineCheck(engine); if (model && !TTSParameters.catalogs[engine].models.includes(model)) throw Error('請選擇列表中的模型'); };
-const message = error => error instanceof TypeError ? '设置格式无效，请检查字段和条目' : error.message;
+const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt' && engine !== 'embed' && engine !== 'brave' && !SONG_KEYS.includes(engine)) engineCheck(engine); };
+// 自己的介面: a role's model names one of its sets; one that is gone (deleted on another device) is not refused,
+// its lines go to the set in use.
+const modelCheck = (engine, model) => { engineCheck(engine); if (engine === 'custom' ? model && !/^[\w-]{1,64}$/.test(model) : model && !voiceModelId(engine, model)) throw Error('請選擇列表中的模型'); };
+const message = error => error instanceof TypeError ? '設定格式無效，請檢查欄位和條目' : error.message;
 export const TTS_REMOVED_MESSAGE = 'TTS 語音功能已移除；角色資料仍保留在角色庫。';
 const speechRemoved = () => { throw Object.assign(Error(TTS_REMOVED_MESSAGE), { code: 'TTS_REMOVED' }); };
 
@@ -61,51 +153,100 @@ function inactivePlayer() {
         getVolume: () => volume,
         stop() { this.epoch++; },
         start: speechRemoved, playBlob: speechRemoved, toggle: speechRemoved, continuePending: speechRemoved,
-        lineState: async () => 'disabled', lineKey: async () => null,
-        sink: Object.freeze({ levels: () => [0, 0, 0, 0, 0], stop() {}, close() {}, unlock: speechRemoved }),
+        lineState: async () => 'disabled', lineKey: async () => null, requestOf: () => null,
+        engine: '', speaker: '', stepwise: false, boundary: false,
+        // Upstream hosts ask these of the voice player; with no dubbing they do nothing.
+        prepare: async () => {}, retake: speechRemoved, dropNarration() {}, valid: () => true, buildVoiceRequest: speechRemoved,
+        sink: Object.freeze({ levels: () => [0, 0, 0, 0, 0], loudness: () => 0, mouth: () => null, getVolume: () => volume, setVolume: value => (Number.isFinite(value) ? volume = Math.max(0, Math.min(1, value)) : volume), stop() {}, close() {}, unlock: speechRemoved }),
         async close() { this.stop(); },
     };
 }
 
 /** Framework-independent operations. Host callbacks own SillyTavern persistence and rendering. */
-// Audio files are named after who said what: 诺亚 - 午安，格林小姐.
-const audioName = (role, said) => [String(role || '').trim(), String(said || '').replace(/\s+/g, ' ').trim().slice(0, 30)].filter(Boolean).join(' - ') || worldText('傳音玉符 语音');
+// Audio files are named after who said what: 諾亞 - 午安，格林小姐.
+const audioName = (role, said) => [String(role || '').trim(), String(said || '').replace(/\s+/g, ' ').trim().slice(0, 30)].filter(Boolean).join(' - ') || worldText('傳音玉符 語音');
 
+// Where the phone drew an album photo, by the name it gave it: the drawing app (named after the engine), in-text
+// pictures, 查手機 and 朋友圈. Each name ends in the seed (or the time) and the file type.
 export class PhoneBackend {
+    // photoThumb jobs, one at a time: a grid asks for many at once and each decodes a whole photo.
+    #thumbs = Promise.resolve();
+    // the middle-sized pictures being made (photoPreview), one at a time in a line of their own, so they never hold up a grid
+    #previews = Promise.resolve();
+    #previewing = new Set();
     constructor({ settings, persist = () => {}, notify = () => {}, change = () => {}, unknown = () => {},
         providers = new Providers(), cache, library, keyStore, sink, novelai, chats, indexedDB = globalThis.indexedDB, syncStorage = () => globalThis.localStorage,
-        imageFetch = (...args) => globalThis.fetch(...args), tavernHeaders = () => globalThis.SillyTavern?.getContext?.()?.getRequestHeaders?.() || {} } = {}) {
+        imageFetch = (...args) => globalThis.fetch(...args), songFetch = (...args) => globalThis.fetch(...args), webFetch = (...args) => globalThis.fetch(...args), soundPack = '', speech = null, comfyPictures = () => ({}), tavernHeaders = () => globalThis.SillyTavern?.getContext?.()?.getRequestHeaders?.() || {} } = {}) {
         this.settings = normalizeSettings(settings);
         setWorldMode(this.settings.general.worldMode);
         validateSettings(this.settings);
         this.persist = persist;
         this.notify = notify;
         this.providers = providers;
+        this.providers.elevenConnection = () => this.settings.connections.eleven;
+        // 自己的介面 that does not let web pages ask it: asked through the tavern's own proxy, with the tavern's login.
+        if (!this.providers.proxy) this.providers.proxy = (url, init, signal) => this.proxyFetch('/proxy/' + encodeURIComponent(url), { ...init, credentials: 'same-origin', redirect: 'error', signal });
         // Voice balances (ElevenLabs, Fish) read for the engine cards; a new audio marks them out of date.
         this.balances = new Map();
         // Several Fish keys: when one gives way to the next, the balance shown belongs to the old key.
         providers.onKeySwitch = engine => { this.balances.delete(engine); this.emit('balance', { engine, stale: true, switched: true }); };
         providers.onSpend = engine => { const b = this.balances.get(engine); if (b) b.checkedAt = 0; this.emit('balance', { engine, stale: true }); };
-        this.cache = cache || new AudioCache(this.settings.scope, notify, indexedDB);
-        this.library = library || new LocalLibrary(this.settings.scope, { indexedDB });
+        // How much this browser lets the phone keep (a share of what it gives the site, core/storage-budget.js).
+        this.budget = createStorageBudget();
+        this.cache = cache || new AudioCache(this.settings.scope, notify, indexedDB, { limit: this.budget.voice, keep: this.budget.keep });
+        this.library = library || new LocalLibrary(this.settings.scope, { indexedDB, limit: this.budget.library, keep: this.budget.keep });
         this.keyStore = keyStore || new KeyStore(this.settings.scope, { indexedDB, onError: message => this.notify(message) });
         this.novelai = novelai || new NovelAIClient();
+        this.requestLog = new RequestLog({change: () => this.emit('logs', {}), secrets: () => [
+            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), this.gptKey, this.embedKey, this.braveKey, this.novelai.key,
+            ...(this.imageKeys?.nai?.values() || []), ...(this.imageKeys?.gpt?.values() || []),
+            ...(this.providers.keys?.values() || []), ...(this.providers.customKeys?.values() || []),
+            this.providers.fishMcp?.credentials()?.access_token, this.providers.fishMcp?.credentials()?.refresh_token].flatMap(x => typeof x === 'string' ? x.split('\n').filter(Boolean) : [])});
+        if (typeof this.providers.fetcher === 'function') this.providers.fetcher = this.requestLog.fetch(withProxyHeaders(this.providers.fetcher.bind(this.providers), tavernHeaders), '語音模型');
+        if (typeof this.novelai.fetch === 'function') this.novelai.fetch = this.requestLog.fetch(withProxyHeaders(this.novelai.fetch.bind(this.novelai), tavernHeaders), 'NovelAI');
         this.textKeys = new Map();
+        this.imageKeys = {nai: new Map(), gpt: new Map()};
+        this.imageConnectionRevision = 0;
         // Saved vibes by id: their summaries (core/vibes.js vibeSummary); the files themselves stay in the library.
         this.vibes = new Map();
         this.chats = chats || new ChatStore(this.settings.scope, { indexedDB });
         this.walletQueue = Promise.resolve();
         this.moments = new MomentStore(this.settings.scope, { indexedDB });
-        // 论坛 and 查手机 (core/forum.js, core/peek.js).
+        // 論壇 and 查手機 (core/forum.js, core/peek.js).
         this.apps = new AppStore(this.settings.scope, { indexedDB });
-        // 分区: the tavern's open character card (or group), told by the tavern page (index.js).
+        // 記憶 (core/memory.js): one book per chat, and the vectors of its older messages. A database of its own: big.
+        this.memoryStore = new AppStore(this.settings.scope, { indexedDB, database: 'st-iphonie-memory-v1' });
+        // 音效 (core/sounds.js): the sound library and the names the story asked for that it has none of. Its own database: big.
+        this.sounds = new AppStore(this.settings.scope, { indexedDB, database: 'st-iphonie-sounds-v1' });
+        this.music = new AppStore(this.settings.scope, { indexedDB, database: 'st-iphonie-music-v1' });
+        this.bookshelf = new BookshelfStore(this.settings.scope, {indexedDB});
+        // 畫畫的作品: the phone draws in them; here they are only read and put back (backups, 儲存到酒館).
+        this.paintWorks = paintStore({ indexedDB });
+        this.ledger = new Ledger({ store: this.apps, device: () => this.#device() });
+        // 自帶音效包: the folder of the plugin's sounds (sounds/pack.json lists them); '' when there is none (tests).
+        this.soundPack = soundPack;
+        this.packLoad = null;
+        // 向量模型's key (core/embed.js), and optional Brave Search key (core/web-client.js).
+        this.embedKey = '';
+        this.braveKey = '';
+        // 分區: the tavern's open character card (or group), told by the tavern page (index.js).
         this.space = { key: '', name: '', members: [] };
         this.subscription = null;
-        // GPT 生图 and ComfyUI: the key of the GPT image engine; requests go out with these (tests pass their own).
+        // GPT 生圖 and ComfyUI: the key of the GPT image engine; requests go out with these (tests pass their own).
         this.gptKey = '';
-        this.imageFetch = imageFetch;
+        this.assetFetch = imageFetch;
+        // Where the tavern keeps the avatars of the chat in use, for workflows that draw from them.
+        this.comfyPictures = comfyPictures;
+        this.musicTransport = this.requestLog.fetch((...args) => this.assetFetch(...args), '音樂音源');
+        this.imageFetch = this.requestLog.fetch(withProxyHeaders(imageFetch, tavernHeaders), '繪圖介面');
+        this.proxyFetch = this.requestLog.fetch(withProxyHeaders(imageFetch, tavernHeaders), '酒館轉發');
+        this.textFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '文字模型介面');
+        this.embedFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '向量模型');
+        this.songFetch = this.requestLog.fetch(withProxyHeaders(songFetch, tavernHeaders), '寫歌介面');
+        this.webFetch = this.requestLog.fetch(webFetch, '網頁與搜尋');
+        this.songKeys = {};
         this.tavernHeaders = tavernHeaders;
-        // 保存到酒馆: the tavern's file access (set by the tavern side), what this device last saw there, and the state shown in the phone.
+        // 儲存到酒館: the tavern's file access (set by the tavern side), what this device last saw there, and the state shown in the phone.
         this.syncFiles = null;
         this.syncStorage = syncStorage;
         this.syncState = { busy: false, error: '', lastAt: 0, remote: null, pending: false };
@@ -121,17 +262,101 @@ export class PhoneBackend {
     }
     async initialize() {
         this.assertOpen();
-        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai') this.novelai.setKey(key); else if (engine === 'gpt') this.gptKey = key; else if (engine === 'llm') this.textKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } }
+        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key); else if (engine === 'llm') this.textKeys = parseTextKeys(key); else if (engine === 'embed') this.embedKey = String(key).trim(); else if (engine === 'brave') this.braveKey = String(key).trim(); else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key; else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } this.activateImageKeys(); }
         catch (error) { this.notify(error.message); }
         try {
             const phone = await this.library.getPhone();
             if (!this.closed) this.player.setVolume(phone.volume);
             await this.loadVibes();
         } catch (error) { this.notify(error.message); }
+        this.resumeSongs().catch(() => {});
         return this;
     }
     /** Legacy samples remain in backups; the character library never loads them into a speech provider. */
     async loadReferences() {}
+    // ---------- The apps' own rows in a backup and in 儲存到酒館 ----------
+    partStore(part) { return part === 'music' ? this.music : part === 'sounds' ? this.sounds : this.apps; }
+    async partRows(part) {
+        if (part === 'bookshelf') {
+            const out = [];
+            for (const row of await this.bookshelf.list()) { const file = await this.bookshelf.files.get(row.id); if (file?.blob) out.push({...row, blob: file.blob, cover: file.cover}); }
+            return out;
+        }
+        if (part === 'paint') return this.paintWorks.all();
+        if (part === 'ledger') await this.ledger.flush();
+        if (part === 'ledger' || part === 'peek' || part === 'looks' || part === 'albums' || part === 'wardrobe' || part === 'theater') return this.apps.listFrom(part + ':');
+        const kinds = PART_KINDS[part];
+        return (await this.partStore(part).list()).filter(row => kinds.includes(row.kind));
+    }
+    /**
+     * Puts a part's rows back, those of other kinds staying as they are. Another's rows are of no use here: checked for
+     * what the app needs to show them. replace: this part's rows now are only these; merge: makes the list when it is written.
+     */
+    async putPartRows(part, rows, { replace = false, merge } = {}) {
+        if (part === 'bookshelf') {
+            const clean = rows.filter(r => r?.kind === 'reading' && typeof r.id === 'string' && r.id.startsWith('reading:') && Array.isArray(r.chapters) && typeof r.blob?.arrayBuffer === 'function');
+            for (const row of clean) {
+                const {blob, cover, ...meta} = row;
+                await this.bookshelf.files.put([{id: row.id, kind: 'reading-file', at: row.at, blob, cover}]);
+                await this.bookshelf.meta.put([meta]);
+            }
+            if (replace) for (const row of await this.bookshelf.list()) if (!clean.some(r => r.id === row.id)) await this.bookshelf.remove(row.id);
+            return clean.length;
+        }
+        if (part === 'paint') return this.paintWorks.importWorks(rows.filter(row => row && typeof row.id === 'string' && Array.isArray(row.layers)), { replace });
+        const kinds = PART_KINDS[part], fileBacked = row => row.kind === 'sound' || row.kind === 'look' || (row.kind === 'song' && row.origin !== 'source');
+        const clean = rows.filter(row => row && typeof row.id === 'string' && kinds.includes(row.kind) && (merge || !fileBacked(row) || typeof row.blob?.arrayBuffer === 'function')), ids = new Set(clean.map(row => row.id));
+        const done = await this.partStore(part).transformKinds(kinds, old => merge ? merge(old) : replace ? clean : [...old.filter(row => !ids.has(row.id)), ...clean]);
+        return done.length;
+    }
+    /** Something that costs Anlas has gone through: the balance is read again in a moment, and what went goes in the 賬本. */
+    spentAnlas() {
+        this.anlasDue = true;
+        clearTimeout(this.anlasTimer);
+        this.anlasTimer = setTimeout(() => { if (!this.closed) this.naiSubscription(true).catch(() => {}); }, 2500);
+        this.anlasTimer.unref?.();
+    }
+    /** Tells the app a part's rows changed under it. */
+    partsChanged(part) {
+        if (part === 'music') this.emit('music', { library: true, heard: true });
+        else if (part === 'forum' || part === 'peek' || part === 'sounds' || part === 'ledger' || part === 'paint' || part === 'looks' || part === 'albums' || part === 'wardrobe' || part === 'theater') this.emit(part, {});
+    }
+    /** What the backup page shows of the parts that are not simply counted. */
+    async backupCounts() {
+        this.assertOpen();
+        const bytes = rows => rows.reduce((n, row) => n + (row.blob?.size || row.size || row.bytes || 0), 0);
+        const [docs, music, sounds, works] = await Promise.all([this.apps.list(), this.music.list(), this.sounds.list('sound'), this.paintRows().catch(() => [])]);
+        const songs = music.filter(row => row.kind === 'song' && row.origin !== 'source'), looks = docs.filter(row => row.kind === 'look');
+        return { wardrobe: docs.filter(row => row.kind === 'wardrobe-item' || row.kind === 'wardrobe-set').length, theater: docs.filter(row => row.kind === 'theater').length, games: docs.filter(row => row.kind === 'gamesave').map(row => ({ game: row.game, day: Number(row.data?.day) || 0 })), looks: looks.length, lookBytes: bytes(looks), forum: docs.filter(row => row.kind === 'forum').length, peek: docs.filter(row => row.kind === 'peek').length, ledger: new Set(docs.filter(row => row.kind === 'ledger').map(row => row.day)).size, playlists: music.filter(row => row.kind === 'playlist').length, songs: songs.length, musicBytes: bytes(songs), sounds: sounds.length, soundBytes: bytes(sounds), works: works.length, workBytes: bytes(works) };
+    }
+    /** The works' list; one saved before it kept its size has its layers read for that. */
+    async paintRows() {
+        const works = await this.paintWorks.list();
+        for (const work of works) if (work.bytes === undefined) work.bytes = ((await this.paintWorks.get(work.id))?.layers || []).reduce((n, layer) => n + (layer.blob?.size || 0), 0);
+        return works;
+    }
+    /** A work of 畫畫 was saved or deleted in the phone. */
+    paintChanged(gone = []) { this.noteGone('paint', gone); this.scheduleSync(); }
+    /** 大遊戲's save as the phone keeps it ({data, savedAt}, or null): the game keeps its own in the browser too, and
+     *  goes on with the later of the two (index.js hands them over). */
+    async gameSave(game) {
+        this.assertOpen();
+        const row = await this.apps.get('gamesave:' + String(game)).catch(() => null);
+        return row?.data && typeof row.data === 'object' ? { data: row.data, savedAt: Number(row.updatedAt) || 0 } : null;
+    }
+    /** Keeps a game's save (one a game; 儲存到酒館 and backups take it along). An older one than kept is left (a copy
+     *  arriving late, or from a device behind): false. */
+    async putGameSave(game, data, savedAt) {
+        this.assertOpen();
+        if (!GAME_SAVES.includes(game)) throw Error('沒有這個遊戲');
+        if (!data || typeof data !== 'object' || !Number.isFinite(data.day)) throw Error('存檔格式不對');
+        if (JSON.stringify(data).length > 4 * 1024 * 1024) throw Error('存檔太大了');
+        const at = Number(savedAt) || Date.now(), id = 'gamesave:' + game, old = await this.apps.get(id).catch(() => null);
+        if (old && (Number(old.updatedAt) || 0) > at) return false;
+        await this.apps.put([{ id, kind: 'gamesave', game, at, updatedAt: at, data }]);
+        this.emit('games', { game });
+        return true;
+    }
     /** A backup file of the chosen parts (core/backup.js BACKUP_PARTS). Keys and the account scope are never written. */
     async exportBackup(parts = Object.keys(BACKUP_PARTS), version = '', { password = '' } = {}) {
         this.assertOpen();
@@ -147,14 +372,33 @@ export class PhoneBackend {
         if (want.includes('keys')) { const all = Object.fromEntries(this.keyStore.load()); if (!Object.keys(all).length) throw Error('這臺瀏覽器裡還沒有儲存金鑰，備份裡不用帶'); keys = await sealKeys(all, password); }
         // Vibe groups live in the settings; they travel with the vibes too, so a backup of only the vibes keeps them.
         const vibeGroups = want.includes('vibes') ? clone(this.settings.draw.vibe.groups) : null;
-        const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups });
+        const memories = want.includes('memories') ? await this.exportChatMemories() : null;
+        const assistant = want.includes('assistant') ? await this.exportAssistantThreads() : null;
+        // The 視覺小說's 立繪 and 模型 are files in the tavern; the settings only name them. A backup carries the files.
+        let vnFiles = null;
+        if (want.includes('vnFiles')) {
+            const paths = castFiles([this.settings.vn.cast, this.settings.vn.moves, this.settings.draw.styles.map(s => s.cover || null), this.settings.routes.map(r => r.ref || null)]);
+            if (paths.length && !this.syncFiles?.readPath) throw Error('要在酒館裡開啟小手機，才能把視覺小說的立繪和模型放進備份（不要的話把這一項關掉）');
+            vnFiles = [];
+            for (const path of paths) {
+                let blob;
+                try { blob = await this.syncFiles.readPath(path); } catch (error) { throw Error(`備份沒有完成：讀不到檔案 ${path}（${message(error)}）`); }
+                if (!blob) throw Error(`備份沒有完成：檔案 ${path} 已不在酒館裡，請補回檔案，或取消備份立繪和模型`);
+                vnFiles.push({ path, blob });
+            }
+        }
+        const rows = {};
+        for (const part of want) if (ROW_PARTS.includes(part)) rows[part] = await this.partRows(part);
+        if (want.includes('photos')) rows.albums = await this.partRows('albums');
+        const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
         const day = new Date(), pad = n => String(n).padStart(2, '0');
-        return { blob, name: worldText`傳音玉符 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}` };
+        return { blob, name: worldText`傳音玉符 備份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}` };
     }
     /** What a backup file holds, to show before restoring. */
     async inspectBackup(file) {
         this.assertOpen();
-        const backup = await readBackup(file);
+        // Only what it holds: the pictures and songs are not read for this.
+        const backup = await readBackup(file, { wanted: new Set() });
         return { version: backup.version, createdAt: backup.createdAt, summary: backup.summary };
     }
     /**
@@ -162,24 +406,64 @@ export class PhoneBackend {
      * same id are overwritten and the rest kept. Settings are taken whole from the backup; keys, the account scope and
      * the floating ball's place stay. Everything is checked before anything is written.
      */
-    async importBackup(file, { parts = [], replace = false, password = '' } = {}) {
+    async importBackup(file, options = {}) {
         this.assertOpen();
-        const backup = await readBackup(file), want = new Set(parts.filter(part => BACKUP_PARTS[part])), done = {};
+        if (this.backupRestoring) throw Error('備份還在恢復，請稍等');
+        let finish;
+        const running = this.syncState.running;
+        this.backupRestoring = new Promise(resolve => { finish = resolve; });
+        clearTimeout(this.syncTimer);
+        try { if (running) await running.catch(() => {}); return await this.restoreBackup(file, options); }
+        finally { this.backupRestoring = null; finish(); this.scheduleSync(); }
+    }
+    async restoreBackup(file, { parts = [], replace = false, password = '' } = {}) {
+        this.assertOpen();
+        const want = new Set(parts.filter(part => BACKUP_PARTS[part])), done = {};
         if (!want.size) throw Error('請至少選一項要恢復的內容');
+        const backup = await readBackup(file, { wanted: fieldsOf([...want]) });
+        if (want.has('moments') && backup.moments) this.moments.checkImport(backup.moments);
         // Keys first: a wrong password stops the restore before anything else changes.
         let keys = null;
         if (want.has('keys') && backup.keys) keys = await openKeys(backup.keys, password);
         let settings = null;
         if (want.has('settings') && backup.settings) {
             settings = normalizeSettings({ ...backup.settings, scope: this.settings.scope, floating: this.settings.floating });
-            validateSettings(settings);
+            settings = this.prepareSettings(settings);
+        }
+        // Validate selected payloads before writing files or replacing library rows.
+        if (want.has('chats') && backup.chats) this.chats.checkImport(backup.chats);
+        const libraryRows = {};
+        for (const part of want) for (const store of PART_STORES[part]) if (backup.library[store]) libraryRows[store] = backup.library[store];
+        this.library.checkImport?.(libraryRows);
+        if (want.has('memories') && backup.memories) normalizeMemoryBooks(backup.memories);
+        if (want.has('assistant') && backup.assistant) normalizeAssistantThreads(backup.assistant);
+        if (keys) for (const [engine, key] of Object.entries(keys)) {
+            keyCheck(engine); if (!String(key).trim()) throw Error('備份裡有空金鑰：' + engine); validateKey(engine, key);
+            if (engine === 'nai' || engine === 'gpt') this.assertImageIdle();
+        }
+        // The 視覺小說's files the tavern lacks (another tavern, or deleted since the backup) go back in first; where
+        // one lands elsewhere, the settings are pointed there.
+        let moved = null;
+        if (want.has('vnFiles') && backup.vnFiles?.length) {
+            if (!this.syncFiles?.writePath) throw Error('要在酒館裡開啟小手機，才能恢復視覺小說的立繪和模型');
+            moved = {}; done.vnFiles = 0;
+            for (const f of backup.vnFiles) {
+                if (await this.syncFiles.hasPath(f.path).catch(() => false)) continue;
+                moved[tavernPicture(f.path)] = await this.syncFiles.writePath(f.path, f.blob);
+                done.vnFiles++;
+            }
+            if (settings) { settings.vn.cast = moveCastFiles(settings.vn.cast, moved); settings.vn.moves = moveCastFiles(settings.vn.moves, moved); if (settings.draw?.styles) settings.draw.styles = moveCastFiles(settings.draw.styles, moved); if (Array.isArray(settings.routes)) settings.routes = moveCastFiles(settings.routes, moved); }
         }
         const rows = {};
         for (const part of want) for (const store of PART_STORES[part]) if (backup.library[store]) rows[store] = backup.library[store];
         // One transaction for the library: photos land before the phone's look that uses them, references before the
         // settings that point at them.
-        if (Object.keys(rows).length) Object.assign(done, await this.library.importRows(rows, { replace }));
+        if (Object.keys(rows).length) {
+            Object.assign(done, await this.library.importRows(rows, { replace }));
+            for (const [part, values] of Object.entries(rows)) if (Object.hasOwn(SYNC_PARTS, part)) this.reviveSync(part, values.map(row => String(row.id)));
+        }
         if (settings) { this.save(settings); done.settings = true; await this.loadReferences(); }
+        else if (moved && Object.entries(moved).some(([a, b]) => a !== b)) { this.saveVn({ cast: moveCastFiles(this.settings.vn.cast, moved), moves: moveCastFiles(this.settings.vn.moves, moved) }); const next = this.getState(); next.draw.styles = moveCastFiles(next.draw.styles, moved); next.routes = moveCastFiles(next.routes, moved); this.save(next); }
         if (want.has('vibes') && backup.library.vibes) {
             // The groups: replace takes the backup's; merge keeps the current ones and adds or overwrites by id.
             const now = this.settings.draw.vibe, incoming = backup.vibeGroups || [];
@@ -191,10 +475,18 @@ export class PhoneBackend {
             this.emit('draw', { vibes: true });
             done.vibeGroups = this.settings.draw.vibe.groups.length;
         }
-        if (want.has('chats') && backup.chats) { done.chats = await this.chats.importThreads(backup.chats, { replace }); this.emit('chat', { threadId: '' }); }
-        if (want.has('moments') && backup.moments) { done.moments = await this.moments.importPosts(backup.moments, { replace }); this.emit('moments', {}); }
-        if (keys) { let count = 0; for (const [engine, key] of Object.entries(keys)) { try { this.setKey(engine, key); count++; } catch { /* an engine this version does not know */ } } done.keys = count; }
-        for (const collection of ['favorites', 'photos', 'notes']) if (collection in done) this.emit('library', { collection });
+        if (want.has('chats') && backup.chats) { done.chats = await this.chats.importThreads(backup.chats, { replace }); this.reviveSync('chats', backup.chats.map(row => String(row.id))); this.emit('chat', { threadId: '' }); }
+        if (want.has('moments') && backup.moments) { done.moments = await this.moments.importPosts(backup.moments, { replace }); this.reviveSync('moments', backup.moments.map(row => String(row.id))); this.emit('moments', {}); }
+        if (want.has('memories') && backup.memories) done.memories = await this.importChatMemories(backup.memories, {replace, restoring: true});
+        if (want.has('assistant') && backup.assistant) done.assistant = await this.importAssistantThreads(backup.assistant, {replace, restoring: true});
+        for (const part of ROW_PARTS) {
+            if (!want.has(part === 'albums' ? 'photos' : part) || !backup.rows[part]) continue;
+            done[part] = await this.putPartRows(part, backup.rows[part], { replace });
+            if (part !== 'bookshelf') this.reviveSync(part, backup.rows[part].map(row => String(row?.id)));
+            this.partsChanged(part);
+        }
+        if (keys) { let count = 0; for (const [engine, key] of Object.entries(keys)) { this.setKey(engine, key); count++; } await this.keyStore.flush?.({strict: true, engines: Object.keys(keys)}); done.keys = count; }
+        for (const collection of ['favorites', 'photos', 'notes', 'books']) if (collection in done) this.emit('library', { collection });
         if ('phone' in done || 'photos' in done) this.emit('phone', { preferences: await this.getPhone() });
         return done;
     }
@@ -202,7 +494,7 @@ export class PhoneBackend {
     emit(type, data = {}) {
         if (this.closed) return;
         const event = { type, revision: this.revision, ...clone(data) };
-        if (!this.syncApplying && (type === 'chat' || type === 'moments' || (type === 'library' && ['notes', 'photos'].includes(data.collection)))) this.scheduleSync();
+        if (!this.syncApplying && ((type === 'draw' && data.vibes) || type === 'references' || type === 'chat' || type === 'moments' || ((type === 'forum' || type === 'peek') && !('busy' in data)) || (type === 'sounds' && !data.missing) || (type === 'music' && !data.settings) || type === 'looks' || type === 'albums' || type === 'games' || type === 'wardrobe' || type === 'theater' || (['memory', 'assistant'].includes(type) && data.persisted) || (type === 'library' && SYNC_PARTS[data.collection]))) this.scheduleSync();
         for (const listener of this.listeners) { try { listener(clone(event)); } catch { /* One view cannot stop the other subscribers. */ } }
     }
     subscribe(listener) {
@@ -212,11 +504,22 @@ export class PhoneBackend {
         try { listener({ type: 'playback', revision: this.revision, ...this.player.snapshot() }); } catch { this.listeners.delete(listener); throw Error('介面無法接收播放狀態'); }
         return () => this.listeners.delete(listener);
     }
-    getState() { this.assertOpen(); return clone(this.settings); }
-    getSnapshot() { return { state: this.getState(), revision: this.revision }; }
-    save(next, expectedRevision) {
+    // A copy for every caller (it may be changed), made from a string kept for the moment's work: the phone asks for the
+    // settings dozens of times a render (an 引擎 card up to seven times), and parsing that string is two to four times
+    // quicker than copying the settings each time. The string goes when this piece of work is done (a microtask), so the
+    // next read sees anything changed since, as before. The settings are kept as JSON in the tavern anyway.
+    getState() {
         this.assertOpen();
-        if (expectedRevision !== undefined && expectedRevision !== this.revision) throw Error('配置已在別處修改，請重新讀取後儲存');
+        if (this.stateOf !== this.settings) {
+            this.stateJson = JSON.stringify(this.settings);
+            this.stateOf = this.settings;
+            queueMicrotask(() => { this.stateOf = null; });
+        }
+        return JSON.parse(this.stateJson);
+    }
+    getSnapshot() { return { state: this.getState(), revision: this.revision }; }
+    prepareSettings(next) {
+        this.assertOpen();
         let copy;
         try {
             if (!next || typeof next !== 'object' || !Array.isArray(next.routes) || !Array.isArray(next.presets)) throw Error('設定缺少角色或預設列表');
@@ -232,51 +535,219 @@ export class PhoneBackend {
             for (const [engine, connection] of Object.entries(copy.connections)) modelCheck(engine, connection.model);
             validateSettings(copy);
         } catch (error) { throw Error(message(error)); }
+        const imageChanged = JSON.stringify([copy.draw.connections, copy.draw.engine]) !== JSON.stringify([this.settings.draw.connections, this.settings.draw.engine]);
+        if (imageChanged) this.assertImageIdle();
+        return copy;
+    }
+    save(next, expectedRevision) {
+        this.assertOpen();
+        if (expectedRevision !== undefined && expectedRevision !== this.revision) throw Error('配置已在別處修改，請重新讀取後儲存');
+        const copy = this.prepareSettings(next);
+        const imageChanged = JSON.stringify([copy.draw.connections, copy.draw.engine]) !== JSON.stringify([this.settings.draw.connections, this.settings.draw.engine]);
         // The host callback completes before the service acknowledges a new settings revision.
         this.persist(clone(copy));
         this.settings = copy;
         setWorldMode(copy.general.worldMode);
+        if (imageChanged) this.activateImageKeys();
         this.revision++;
         this.emit('settings', { state: this.getState() });
         return this.getState();
     }
+    /** 整篇朗讀: on or off, the 旁白's voice (系統朗讀 or the 旁白 role), the system voice and speed, the tags not read. */
+    saveNarration(patch) {
+        if (!patch || typeof patch !== 'object') throw Error('設定格式無效');
+        const next = this.getState();
+        next.narration = normalizeNarration({ ...next.narration, ...clone(patch) });
+        return clone(this.save(next).narration);
+    }
+    /** 視覺小說: its settings (the 立繪 of each character are in cast). */
+    saveVn(patch) {
+        if (!patch || typeof patch !== 'object') throw Error('設定格式無效');
+        const next = this.getState();
+        next.vn = normalizeVn({ ...next.vn, ...clone(patch) });
+        return clone(this.save(next).vn);
+    }
+    /** 視覺小說: the people of the open card (everyone when no card is open), with their looks and 立繪. */
+    vnCast() {
+        const s = this.seen, names = drawCast(s, this.space, []) || s.routes.map(r => r.name);
+        return [...new Set(names)].filter(n => n && !isPlaceholderRole(n) && n !== NARRATOR).map(name => {
+            const route = s.routes.find(r => r.name === name), key = route ? roleStore(route) : name;
+            const entry = s.vn.cast[key];
+            return { name, key, appearance: route?.appearance || '', sprite: entry?.sprite || '', seed: entry?.seed ?? -1, alts: clone(entry?.alts || []), mix: !!entry?.mix, looks: clone(entry?.looks || {}), actions: clone(actorActions(s.vn,entry)), outfits: clone(entry?.outfits || []), models: clone(entry?.models || []), useModel: entry?.useModel || '', model: clone(currentModel(entry)) };
+        });
+    }
     updateGeneral(patch) {
         if (!patch || typeof patch !== 'object') throw Error('設定格式無效');
         const next = this.getState();
-        for (const key of ['voiceEnabled', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice']) if (key in patch) {
+        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'pregenerate']) if (key in patch) {
             if (typeof patch[key] !== 'boolean') throw Error('開關設定無效'); next.general[key] = patch[key];
         }
         if ('worldMode' in patch) { if (!Object.hasOwn(WORLD_MODES,patch.worldMode)) throw Error('世界模式無效'); next.general.worldMode=patch.worldMode; }
+        // 配音方式: the story model writes the voice tags itself ('inline'), or they are added after the reply ('separate').
+        if ('shortTags' in patch) {
+            if (typeof patch.shortTags !== 'boolean') throw Error('標籤格式無效');
+            next.general.shortTags = patch.shortTags;
+            for (const preset of next.presets) preset.format = builtinVoiceFormat(preset.format, patch.shortTags);
+        }
+        if ('voiceMode' in patch) {
+            if (!['inline', 'separate', 'manual'].includes(patch.voiceMode)) throw Error('配音方式無效');
+            next.general.voiceMode = patch.voiceMode;
+        }
         if ('defaultLanguage' in patch) {
             if (typeof patch.defaultLanguage !== 'string' || !patch.defaultLanguage.trim() || patch.defaultLanguage.length > 40) throw Error('預設語言無效');
             next.general.defaultLanguage = patch.defaultLanguage.trim();
         }
         return this.save(next);
     }
-    saveRoute(value) {
-        const next = this.getState();
+    saveRoute(value, {mergeIds = []} = {}) {
+        let next = this.getState();
         if (!value || typeof value.name !== 'string' || !value.name.trim() || isPlaceholderRole(value.name)) throw Error('請填寫實際角色名');
         const id = value.id || crypto.randomUUID(), index = next.routes.findIndex(route => route.id === id);
         const route = normalizeRoute({ ...(index >= 0 ? next.routes[index] : { engine: 'fish', voice: '', model: '', language: '' }), ...clone(value), id, name: value.name.trim() });
-        if (index >= 0) next.routes[index] = route; else next.routes.push(route);
+        // 參考圖 changes only by setRoleRef / clearRoleRef: a page saving a role it read earlier keeps the one there is now.
+        if (index >= 0 && next.routes[index].ref) route.ref = clone(next.routes[index].ref); else delete route.ref;
+        // 角色資料: who they are, for the phone's apps when the tavern has no card for them.
+        if (typeof route.persona === 'string') { route.persona = route.persona.slice(0, 4000); if (!route.persona.trim()) delete route.persona; } else delete route.persona;
+        // 固定負面: the tags kept away from this person in every picture.
+        if (typeof route.negative === 'string') { route.negative = route.negative.slice(0, 1000); if (!route.negative.trim()) delete route.negative; } else delete route.negative;
+        // 不分組, picked: it stays out of the group of its card too.
+        if (route.group) delete route.loose; else { delete route.group; if (value.group === '') route.loose = true; }
+        // A new role belongs to the card it was made in (分區), and goes in that card's group unless it was given one
+        // (no group at all, when that was picked); one made with no card open is everyone's.
+        if (index < 0 && this.cardKey() && !route.cards?.length) {
+            route.cards = [this.cardKey(), ...(this.saveKey() ? [this.saveKey()] : [])];
+            if (value.group === undefined) this.#joinCard(next, route, this.cardKey(), this.space.name);
+        }
+        const named = index < 0 || next.routes[index].name !== route.name;
+        if (!Array.isArray(mergeIds)) throw Error('合併的角色無效');
+        const merging = [...new Set(mergeIds.map(String))].map(key => next.routes.find(r => r.id === key));
+        if (merging.some(r => !r || r.id === id || !(route.aliases || []).includes(r.name))) throw Error('角色資料已變化，請重新確認合併');
+        for (const r of merging) next = removeRoute(next, r.id);
+        this.#shareName(next, route, named);
+        const keptIndex = next.routes.findIndex(r => r.id === id);
+        if (keptIndex >= 0) next.routes[keptIndex] = route; else next.routes.push(route);
         next.selected = id;
         this.save(next);
+        if (merging.some(r => this.player.pending === r.name || this.player.queue.some(line => line.role === r.name))) this.player.stop('角色配音已合併');
+        if (merging.length) sweepRoleRefs(this, merging.map(r => r.ref));
         return clone(this.settings.routes.find(row => row.id === id));
+    }
+    /**
+     * Two cards can each have a role of one name. One of that name already in the same place stops this one, unless it is only passing
+     * through (it is in other cards too, having met this card's story): it leaves this card to the new one and stays theirs.
+     * named: the role got this name just now, so what it keeps by name (立繪, avatar, 備註) has to be its own.
+     */
+    #shareName(next, route, named) {
+        const same = next.routes.filter(r => r.id !== route.id && r.name === route.name);
+        if (!same.length) return;
+        const mine = route.cards || [], cardOf = key => key.split('#')[0];
+        for (const other of same) {
+            const theirs = other.cards || [];
+            if (!mine.length && !theirs.length) throw Error(`已經有「${route.name}」了，不能重複。同名的角色要在不同的角色卡里建`);
+            const here = new Set(theirs.filter(k => mine.includes(k)).map(cardOf));
+            if (!here.size) continue;
+            const left = theirs.filter(k => !here.has(cardOf(k)));
+            if (!left.length) throw Error(`這張卡里已經有「${route.name}」了`);
+            other.cards = left;
+            if (here.has(next.roleGroups?.find(g => g.id === other.group)?.card)) { delete other.group; this.#joinCard(next, other, firstCard(other)); }
+        }
+        if (named && !route.ownKey) route.ownKey = ownKeyFor(route.name, route.id);
+    }
+    /**
+     * A role first met in a card goes in that card's group. There is none until the card has two roles: one person in a
+     * group of their own would only make the list longer. A role taken out of a group by hand (loose) stays out.
+     * name: the card's name, else one is made from its key.
+     */
+    #joinCard(next, route, key, name = '') {
+        if (route.loose) return;
+        next.roleGroups ??= [];
+        let group = next.roleGroups.find(g => g.card === key);
+        if (group) { route.group = group.id; return; }
+        const mates = next.routes.filter(r => r !== route && !r.group && !r.loose && firstCard(r) === key);
+        if (!mates.length) return;
+        group = { id: crypto.randomUUID(), name: String(name || key.replace(/^[a-z]+:/, '').replace(/\.[^.]+$/, '') || '角色').slice(0, 40), open: true, card: key };
+        next.roleGroups.push(group);
+        for (const r of [...mates, route]) r.group = group.id;
+    }
+    /** The role list in a new order with its groups, in the shape of arrangeStyles (a role's id under `style`). */
+    arrangeRoles(tree) {
+        if (!Array.isArray(tree)) throw Error('角色順序無效');
+        const next = this.getState(), had = new Set(next.routes.filter(r => r.group).map(r => r.id));
+        [next.routes, next.roleGroups] = arrangeRows(next.routes, tree);
+        for (const r of next.routes) { if (r.group) delete r.loose; else if (had.has(r.id)) r.loose = true; }
+        return clone(this.save(next).routes);
+    }
+    /**
+     * Once: the roles met before there were groups go in a group of the card they were first met in, the groups first,
+     * then the others. cards: [{key, name}], the tavern's, for the groups' names. Whether anything was done.
+     */
+    sortRolesByCard(cards = []) {
+        if (this.settings.roleGroupsSorted) return false;
+        const next = this.getState(), names = new Map(cards.map(c => [c.key, c.name]));
+        next.roleGroupsSorted = true;
+        for (const route of next.routes) { const key = firstCard(route); if (key && !route.group) this.#joinCard(next, route, key, names.get(key)); }
+        // Shut, so the list fits on a screen or two; the card being played opens by itself.
+        for (const group of next.roleGroups || []) group.open = false;
+        next.routes = [...next.routes.filter(r => r.group), ...next.routes.filter(r => !r.group)];
+        this.save(next);
+        return true;
+    }
+    /** Several roles at once (a group's, the ones picked): one save. */
+    deleteRoutes(ids) {
+        let next = this.getState();
+        const gone = new Set([...(ids || [])].map(String)), refs = next.routes.filter(r => gone.has(r.id)).map(r => r.ref);
+        for (const id of gone) next = removeRoute(next, id);
+        const names = new Set(this.settings.routes.filter(r => gone.has(r.id)).map(r => r.name));
+        const saved = this.save(next);
+        if (names.has(this.player.pending) || this.player.queue.some(line => names.has(line.role))) this.player.stop('角色配音已刪除');
+        sweepRoleRefs(this, refs);
+        return saved;
+    }
+    /**
+     * Several roles that are one person: the first with a voice stays (else the first), the others' names become its 別名,
+     * and it takes what it lacks from them. Returns the role kept.
+     */
+    mergeRoutes(ids) {
+        const next = this.getState(), list = (ids || []).map(id => next.routes.find(r => r.id === String(id))).filter(Boolean);
+        if (list.length < 2) throw Error('至少選兩個角色才能合併');
+        const keep = list.find(r => r.voice) || list[0], others = list.filter(r => r !== keep);
+        keep.aliases = cleanAliases([...(keep.aliases || []), ...others.flatMap(r => [r.name, ...(r.aliases || [])])], keep.name);
+        for (const key of ['appearance', 'negative', 'persona']) if (!keep[key]?.trim()) { const from = others.find(r => r[key]?.trim()); if (from) keep[key] = from[key]; }
+        if (!keep.ref) { const from = others.find(r => r.ref); if (from) keep.ref = from.ref; }
+        const refs = others.map(r => r.ref);
+        keep.bindings = Object.assign({}, ...others.map(r => r.bindings), keep.bindings);
+        // Its cards too; a role that is everyone's stays so.
+        if (keep.cards?.length) { if (others.some(r => !r.cards?.length)) delete keep.cards; else keep.cards = [...new Set([keep.cards, ...others.map(r => r.cards)].flat())]; }
+        const gone = new Set(others.map(r => r.id));
+        next.routes = next.routes.filter(r => !gone.has(r.id));
+        if (gone.has(next.selected)) next.selected = keep.id;
+        this.save(next);
+        sweepRoleRefs(this, refs);
+        return clone(this.settings.routes.find(r => r.id === keep.id));
+    }
+    /** 候選音色池: the voices 自動挑音色 picks from first. */
+    saveVoicePool(list, groups = null) {
+        const next = this.getState();
+        [next.voicePool, next.voicePoolGroups] = tidyGroups(normalizePool(list), groups === null ? next.voicePoolGroups : groups);
+        return clone(this.save(next).voicePool);
     }
     deleteRoute(id) {
         const route = this.settings.routes.find(row => row.id === id);
-        if (route && (this.player.pending === route.name || this.player.queue.some(line => line.role === route.name))) this.player.stop('角色配音已删除');
-        return this.save(removeRoute(this.settings, id));
+        if (route && (this.player.pending === route.name || this.player.queue.some(line => line.role === route.name))) this.player.stop('角色配音已刪除');
+        const saved = this.save(removeRoute(this.settings, id));
+        sweepRoleRefs(this, [route?.ref]);
+        return saved;
     }
     saveConnection(engine, patch) {
         engineCheck(engine);
         if (!patch || typeof patch !== 'object' || Array.isArray(patch) || ('params' in patch && (!patch.params || typeof patch.params !== 'object' || Array.isArray(patch.params)))) throw Error('引擎設定格式無效');
         patch = clone(patch);
         // Fish relay: an address checked like the NovelAI one ('' = straight to Fish). A new address: the balance is read again.
-        if (engine === 'fish' && 'relay' in patch) { patch.relay = relayUrl(patch.relay, undefined, FISH_PATHS); if (patch.relay !== this.settings.connections.fish.relay) this.balances.delete('fish'); }
+        if (['fish','eleven'].includes(engine) && 'relay' in patch) { patch.relay = relayUrl(patch.relay, undefined, engine === 'fish' ? FISH_PATHS : /\/(?:v[12]\/(?:text-to-speech(?:\/[^/]+)?|voices(?:\/[^/]+)?|user\/subscription|sound-generation)|v[12])$/i); if (patch.relay !== this.settings.connections[engine].relay) this.balances.delete(engine); }
         else delete patch.relay;
         if (engine === 'fish' && 'relayApi' in patch) { if (!['fish', 'openai'].includes(patch.relayApi)) throw Error('中轉介面格式無效'); this.balances.delete('fish'); }
         else if (engine !== 'fish') delete patch.relayApi;
+        delete patch.configs;
         const next = this.getState();
         next.connections[engine] = { ...next.connections[engine], ...patch, params: { ...next.connections[engine].params, ...clone(patch.params || {}) } };
         this.save(next);
@@ -286,6 +757,7 @@ export class PhoneBackend {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('預設格式無效');
         const next = this.getState(), preset = clone(value);
         preset.id ||= crypto.randomUUID();
+        preset.marks = normalizeMarks(preset.marks);
         validatePreset(preset);
         const index = next.presets.findIndex(item => item.id === preset.id);
         if (index < 0) next.presets.push(preset); else next.presets[index] = preset;
@@ -307,21 +779,40 @@ export class PhoneBackend {
     }
     previewPrompt() { return ''; }
     parse(text) {
-        const formats = knownFormats(this.settings);
-        for (const format of formats) { const lines = parseDialogue(text, format); if (lines.length) return { format, lines }; }
+        // 心聲 and 電話 written the story's own way (*…* and the like, as the 配音預設 says) play as such.
+        const formats = knownFormats(this.settings), marks = this.settings.presets.find(p => p.id === this.settings.activePreset)?.marks;
+        for (const format of formats) { const lines = parseDialogue(text, format); if (lines.length) return { format, lines: withRoles(this.seen.routes, withMarks(text, lines, marks)) }; }
         return { format: formats[0], lines: [] };
     }
     setKey(engine, key) {
         keyCheck(engine); if (!String(key).trim()) throw Error('請填寫金鑰，或使用清除金鑰');
         // The text model: a stored list (from a backup) replaces every preset's key; a plain key is the active preset's.
+        // 自己的介面: a stored list (from a backup) replaces every set's key; a plain key is the key of the set in use.
+        if (engine === 'custom') { this.storeCustomKeys(String(key).includes('\t') ? parseTextKeys(key) : new Map(this.providers.customKeys).set(this.customActive(), validateKey('custom', key))); return; }
         if (engine === 'llm') { if (String(key).includes('\t')) this.storeTextKeys(parseTextKeys(key)); else this.setTextKey(this.settings.text.active, key); return; }
+        if (engine === 'embed') { this.embedKey = this.keyStore.save('embed', key); this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'brave') { this.braveKey = this.keyStore.save('brave', key); this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'nai' || engine === 'gpt') {
+            this.assertImageIdle();
+            const map = String(key).includes('\t') ? parseTextKeys(key) : new Map(this.imageKeys[engine]).set(this.settings.draw.connections[engine].active, validateKey(engine, key));
+            this.storeImageKeys(engine, map); return;
+        }
         const saved = this.keyStore.save(engine, key);
-        if (engine === 'nai') { this.novelai.setKey(saved); this.subscription = null; } else if (engine === 'gpt') this.gptKey = saved; else { this.providers.setKey(engine, saved); this.balances.delete(engine); }
+        if (SONG_KEYS.includes(engine)) { this.songKeys[engine] = saved; this.emit('keys', { engine, configured: true }); return; }
+        this.providers.setKey(engine, saved); this.balances.delete(engine);
         this.emit('keys', { engine, configured: true });
     }
     /** Voice engines keep several keys: new ones are added after those saved (repeats once). Returns how many were new. */
     addKeys(engine, value) {
         engineCheck(engine);
+        // 自己的介面: one key a set; a new one takes the place of the one saved.
+        if (engine === 'custom') {
+            const key = validateKey('custom', String(value ?? '').split(/\r?\n/).map(line => line.trim()).find(Boolean) || '');
+            if (!key) throw Error('請填寫金鑰');
+            if (this.providers.customKeys.get(this.customActive()) === key) throw Error('這個金鑰已經儲存過了');
+            this.setKey('custom', key);
+            return 1;
+        }
         const fresh = validateKey(engine, value).split('\n').filter(Boolean);
         if (!fresh.length) throw Error('請填寫金鑰');
         const saved = this.savedKeys(engine), added = fresh.filter(key => !saved.includes(key));
@@ -332,6 +823,7 @@ export class PhoneBackend {
     /** Deletes one saved key by its place in the list (0-based); the last one deleted clears the engine's key. */
     removeKey(engine, index) {
         engineCheck(engine);
+        if (engine === 'custom') { this.clearKey('custom'); return; }
         const saved = this.savedKeys(engine);
         if (!Number.isInteger(index) || !saved[index]) throw Error('這個金鑰已經不在了');
         saved.splice(index, 1);
@@ -343,6 +835,7 @@ export class PhoneBackend {
      */
     useKey(engine, index) {
         engineCheck(engine);
+        if (engine === 'custom') return;
         const saved = this.savedKeys(engine), key = saved[index];
         if (!Number.isInteger(index) || !key) throw Error('這個金鑰已經不在了');
         if (index > 0) this.setKey(engine, [key, ...saved.filter((_, i) => i !== index)].join('\n'));
@@ -351,7 +844,62 @@ export class PhoneBackend {
     }
     savedKeys(engine) { return (this.providers.keys.get(engine) || '').split('\n').filter(Boolean); }
     /** The saved keys of a voice engine as the phone shows them: last characters, in use, refused this time. Never the keys. */
-    keyList(engine) { engineCheck(engine); return this.providers.keyList(engine); }
+    keyList(engine) {
+        engineCheck(engine);
+        if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return key ? [{ tail: hintTail(key), current: true, refused: false }] : []; }
+        return this.providers.keyList(engine);
+    }
+    /** 自己的介面: the set in use. */
+    customActive() { return this.settings.connections.custom?.configs?.active || CUSTOM_DEFAULT; }
+    storeCustomKeys(map) { this.keyStore.save('custom', joinTextKeys(map)); this.providers.customKeys = map; this.emit('keys', { engine: 'custom', configured: map.has(this.customActive()) }); }
+    /** 自己的介面's sets as the card lists them: name, address, voices, key (its last characters), the one in use. */
+    customSetList() {
+        const sets = this.settings.connections.custom.configs;
+        return sets.presets.map(p => { const key = this.providers.customKeys.get(p.id); return { id: p.id, name: p.name, current: p.id === sets.active, url: String(p.params.url || ''), service: String(p.params.service || ''), voices: (p.params.voices || []).length, configured: !!key, tail: hintTail(key) }; });
+    }
+    /** A set renamed ({id, name}), or with no id a new one, empty and in use from now on. */
+    saveCustomSet({ id, name } = {}) {
+        const next = this.getState(), c = next.connections.custom, sets = c.configs;
+        if (id) {
+            const set = sets.presets.find(p => p.id === id);
+            if (!set) throw Error('這套介面已經不在了');
+            const named = String(name ?? '').trim();
+            if (!named || named.length > 40) throw Error('請填寫名字（最多 40 字）');
+            set.name = named;
+            this.save(next);
+            return this.customSetList().find(p => p.id === id);
+        }
+        if (sets.presets.length >= CUSTOM_SETS_MAX) throw Error(`最多存 ${CUSTOM_SETS_MAX} 套介面`);
+        const fresh = { id: crypto.randomUUID(), name: String(name ?? '').trim().slice(0, 40) || `介面 ${sets.presets.length + 1}`, params: TTSParameters.defaults('custom') };
+        sets.presets.push(fresh);
+        sets.active = fresh.id;
+        c.params = clone(fresh.params);
+        this.save(next);
+        this.emit('keys', { engine: 'custom', configured: false });
+        return this.customSetList().find(p => p.id === fresh.id);
+    }
+    /** Another set in use from now on; the roles that follow the engine go with it. */
+    selectCustomSet(id) {
+        const next = this.getState(), c = next.connections.custom, set = c.configs.presets.find(p => p.id === id);
+        if (!set) throw Error('這套介面已經不在了');
+        if (c.configs.active === id) return;
+        c.configs.active = id;
+        c.params = clone(set.params);
+        this.save(next);
+        this.emit('keys', { engine: 'custom', configured: this.providers.customKeys.has(id) });
+    }
+    /** Deletes a set with its key; the roles that used it follow the one in use. */
+    deleteCustomSet(id) {
+        const next = this.getState(), c = next.connections.custom, sets = c.configs;
+        if (!sets.presets.some(p => p.id === id)) throw Error('這套介面已經不在了');
+        if (sets.presets.length < 2) throw Error('請至少保留一套介面');
+        sets.presets = sets.presets.filter(p => p.id !== id);
+        if (sets.active === id) { sets.active = sets.presets[0].id; c.params = clone(sets.presets[0].params); }
+        for (const r of next.routes) { if (r.engine === 'custom' && r.model === id) r.model = ''; if (r.bindings?.custom?.model === id) r.bindings.custom.model = ''; }
+        this.save(next);
+        if (this.providers.customKeys.has(id)) { const map = new Map(this.providers.customKeys); map.delete(id); this.storeCustomKeys(map); }
+        else this.emit('keys', { engine: 'custom', configured: this.providers.customKeys.has(this.customActive()) });
+    }
     /** The text model's keys, one per connection preset. */
     setTextKey(id, key) {
         if (!TEXT_PRESET_ID.test(String(id))) throw Error('文字模型預設無效');
@@ -361,22 +909,27 @@ export class PhoneBackend {
     }
     clearTextKey(id) { const map = new Map(this.textKeys); map.delete(id); this.storeTextKeys(map); }
     /** The last characters of a preset's key ('••••' for a key too short to show any), '' without one. */
-    textKeyHint(id) { const key = this.textKeys.get(id); return key ? keyTail(key) || '••••' : ''; }
+    textKeyHint(id) { const key = this.textKeys.get(id); return hintTail(key); }
     storeTextKeys(map) { this.keyStore.save('llm', joinTextKeys(map)); this.textKeys = map; this.emit('keys', { engine: 'llm', configured: map.has(this.settings.text.active) }); }
     clearKey(engine) {
         keyCheck(engine);
         if (engine === 'llm') { this.clearTextKey(this.settings.text.active); return; }
+        if (engine === 'custom') { const map = new Map(this.providers.customKeys); map.delete(this.customActive()); this.storeCustomKeys(map); return; }
+        if (engine === 'embed') { this.keyStore.save('embed', ''); this.embedKey = ''; this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'brave') { this.keyStore.save('brave', ''); this.braveKey = ''; this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const map = new Map(this.imageKeys[engine]); map.delete(this.settings.draw.connections[engine].active); this.storeImageKeys(engine, map); return; }
         this.keyStore.save(engine, '');
-        if (engine === 'nai') { this.novelai.setKey(''); this.subscription = null; } else if (engine === 'gpt') this.gptKey = ''; else { this.providers.setKey(engine, ''); this.balances.delete(engine); }
+        if (SONG_KEYS.includes(engine)) { delete this.songKeys[engine]; this.emit('keys', { engine, configured: false }); return; }
+        this.providers.setKey(engine, ''); this.balances.delete(engine);
         this.emit('keys', { engine, configured: false });
     }
     /** What is left on a voice account (ElevenLabs credits, Fish API balance); null without a key. Cached for a minute. */
     async voiceBalance() { return speechRemoved(); }
     /** The last 4 characters of the saved key ('' without one), so the user can tell which key is in use. */
-    keyHint(engine) { keyCheck(engine); if (engine === 'gpt') return keyTail(this.gptKey); if (engine !== 'nai' && engine !== 'llm') return keyTail(this.providers.currentKey(engine)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); try { return keyTail(this.keyStore.load().get(engine) || ''); } catch { return ''; } }
+    keyHint(engine) { keyCheck(engine); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return hintTail(this.embedKey); if (engine === 'brave') return hintTail(this.braveKey); return hintTail(this.providers.currentKey(engine)); }
     /** For a voice engine with keys: how many, which one is in use (1-based) and how many were refused while this page is open. */
     keyPool(engine) { engineCheck(engine); return this.providers.keyPool(engine); }
-    keyStatus(engine) { keyCheck(engine); return engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : this.providers.keys.has(engine); }
+    keyStatus(engine) { keyCheck(engine); return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? !!this.embedKey : engine === 'brave' ? !!this.braveKey : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
 
     // ---------- 靈石袋 and 商城 ----------
     wallet() { return clone(this.settings.chat.wallet); }
@@ -408,7 +961,7 @@ export class PhoneBackend {
         return this.walletSerial(() => {
             const next = this.getState(), w = next.chat.wallet, delta = addWalletAmount(amount, -w.balance);
             if (!delta) return this.wallet();
-            this.walletEntry(w, delta, {kind: 'adjust', note: String(note).trim() || '自行设定剧情零钱'});
+            this.walletEntry(w, delta, {kind: 'adjust', note: String(note).trim() || '自行設定劇情零錢'});
             return this.walletCommit(next);
         });
     }
@@ -433,7 +986,7 @@ export class PhoneBackend {
             return this.walletCommit(next);
         });
     }
-    /** Money in (+) or out (-) of the wallet, with a line in its 明细. Out with too little left: code 'BROKE'. */
+    /** Money in (+) or out (-) of the wallet, with a line in its 明細. Out with too little left: code 'BROKE'. */
     walletMove(amount, { kind = 'topup', note = '', who = '' } = {}) {
         const value = cents(amount);
         if (!Number.isFinite(value) || value === 0) throw Error('金額無效');
@@ -441,7 +994,7 @@ export class PhoneBackend {
         this.walletEntry(w, value, {kind: String(kind).slice(0, 20), note, who});
         return this.walletCommit(next);
     }
-    /** Buys a decoration once; it can then be put on in 个性装扮. */
+    /** Buys a decoration once; it can then be put on in 個性裝扮. */
     buyDecoration(kind, key) {
         const item = premiumOf(kind, key);
         if (!item) throw Error('商城裡沒有這件裝扮');
@@ -530,7 +1083,7 @@ export class PhoneBackend {
                 if (check?.messages.some(m => m.paymentId === paymentId)) throw Error('訊息已儲存，付款記錄待確認，請用同一視窗重試');
                 const next = this.getState(), entry = next.chat.wallet.journal.find(r => r.id === key);
                 if (entry.status === 'pending') {
-                    if (cost > 0) this.walletEntry(next.chat.wallet, cost, {kind: 'refund', note: (note || LEDGER_KINDS[item.kind]) + '（没发出去）', who, id: 'refund:' + paymentId});
+                    if (cost > 0) this.walletEntry(next.chat.wallet, cost, {kind: 'refund', note: (note || LEDGER_KINDS[item.kind]) + '（沒發出去）', who, id: 'refund:' + paymentId});
                     entry.status = 'refunded';
                     this.walletCommit(next);
                 }
@@ -568,7 +1121,7 @@ export class PhoneBackend {
             // If this write fails, the pending journal allows a retry without another credit or gift.
             if (m.state === 'sent') thread = await this.chats.updateMessage(threadId, messageId, {state, openedBy: 'me'});
             const noticeId = 'notice:' + key;
-            const text = {opened: '领取了{对方}的红包', accepted: m.kind === 'gift' ? '收下了{对方}的礼物' : '收下了{对方}的转账', returned: m.kind === 'gift' ? '退还了{对方}的礼物' : '退还了{对方}的转账'}[state];
+            const text = {opened: '領取了{對方}的紅包', accepted: m.kind === 'gift' ? '收下了{對方}的禮物' : '收下了{對方}的轉賬', returned: m.kind === 'gift' ? '退還了{對方}的禮物' : '退還了{對方}的轉賬'}[state];
             if (!thread.messages.some(x => x.paymentId === noticeId)) thread = await this.chats.append(threadId, [{from: 'me', kind: 'notice', target: m.from, text, paymentId: noticeId}], {read: true});
             const next = this.getState(), entry = next.chat.wallet.journal.find(r => r.id === key);
             entry.status = 'done'; entry.notice = true;
@@ -609,7 +1162,7 @@ export class PhoneBackend {
             }
             if (m.state === 'sent') thread = await this.chats.updateMessage(threadId, messageId, {state, openedBy: actor});
             const paymentId = 'notice:' + key, gift = m.kind === 'gift';
-            const text = {opened: '领取了{对方}的红包', accepted: gift ? '收下了{对方}的礼物' : '收下了{对方}的转账', returned: gift ? '退还了{对方}的礼物' : '退还了{对方}的转账'}[state];
+            const text = {opened: '領取了{對方}的紅包', accepted: gift ? '收下了{對方}的禮物' : '收下了{對方}的轉賬', returned: gift ? '退還了{對方}的禮物' : '退還了{對方}的轉賬'}[state];
             if (!thread.messages.some(x => x.paymentId === paymentId)) thread = await this.chats.append(threadId, [{from: actor, kind: 'notice', target: 'me', text, paymentId}]);
             const next = this.getState(), entry = next.chat.wallet.journal.find(r => r.id === key);
             entry.status = 'done'; entry.notice = true;
@@ -624,17 +1177,19 @@ export class PhoneBackend {
         for (const row of pending) await this.settleSent(threadId, row.messageId, row.actor, row.action === 'returned' ? 'return' : 'accept');
     }
 
-    // ---------- 保存到酒馆 ----------
+    // ---------- 儲存到酒館 ----------
     /** The tavern's user files: {read(name, {blob}), write(name, data), remove(name)}. Without it, syncing is off. */
     setSyncFiles(files) { this.syncFiles = files; }
     #syncMemory(value) {
         const key = 'st-iphonie-sync:' + this.settings.scope;
+        if (value !== undefined) this.syncMemoryLocal = {key, value: clone(value), dirty: true};
+        if (value === undefined && this.syncMemoryLocal?.key === key && this.syncMemoryLocal.dirty) return clone(this.syncMemoryLocal.value);
         try {
             const storage = this.syncStorage();
-            if (value === undefined) return JSON.parse(storage?.getItem(key) || 'null') || {};
-            storage?.setItem(key, JSON.stringify(value));
+            if (value === undefined) { const read = JSON.parse(storage?.getItem(key) || 'null') || {}; this.syncMemoryLocal = {key, value: read, dirty: false}; return read; }
+            if (storage) { storage.setItem(key, JSON.stringify(value)); this.syncMemoryLocal.dirty = false; }
         } catch { /* private window: this device starts from the tavern's copy again next time */ }
-        return {};
+        return this.syncMemoryLocal?.key === key ? clone(this.syncMemoryLocal.value) : {};
     }
     #device() {
         try {
@@ -643,6 +1198,31 @@ export class PhoneBackend {
             if (!id) { id = crypto.randomUUID(); storage?.setItem('st-iphonie-device', id); }
             return id;
         } catch { return 'unknown'; }
+    }
+    /** Remembers deleted items (keys as in joinGone) so a sync does not bring them back from another device's copy. */
+    noteGone(part, keys, after = 0) {
+        const list = [...new Set((keys || []).map(String).filter(Boolean))];
+        if (!list.length) return;
+        const memory = this.#syncMemory(), parent = key => key.split('/')[0];
+        const now = Math.max(Date.now(), after + 1, ...list.map(key => Math.max(memory.revived?.[part]?.[parent(key)] || 0, memory.observedRevived?.[part]?.[parent(key)] || 0, memory.restores?.[part]?.[parent(key)] || 0) + 1));
+        const restores = clone(memory.restores || {});
+        for (const key of list) if (restores[part]) delete restores[part][key];
+        this.#syncMemory({ ...memory, restores, gone: joinGone([memory.gone, { [part]: Object.fromEntries(list.map(key => [key, now])) }], now) });
+    }
+    reviveSync(part, ids) {
+        const memory = this.#syncMemory(), restores = clone(memory.restores || {});
+        for (const id of new Set(ids.map(String))) {
+            const times = Object.entries(memory.gone?.[part] || {}).filter(([key]) => key === id || key.startsWith(id + '/')).map(([, at]) => at + 1);
+            (restores[part] ||= {})[id] = Math.max(Date.now(), (memory.revived?.[part]?.[id] || 0) + 1, (restores[part]?.[id] || 0) + 1, ...times);
+        }
+        this.#syncMemory({...memory, restores});
+    }
+    /** Runs a deletion of a part's items and remembers which went. */
+    async dropping(part, list, task) {
+        const before = new Set((await list()).map(x => String(x.id))), result = await task();
+        for (const x of await list()) before.delete(String(x.id));
+        this.noteGone(part, [...before]);
+        return result;
     }
     syncStatus() {
         const { running, ...state } = this.syncState;
@@ -657,47 +1237,91 @@ export class PhoneBackend {
     }
     /** Syncs soon (changes come in bursts: a chat reply is several writes). */
     scheduleSync(delay = 4000) {
+        if (this.backupRestoring) return;
         if (!this.settings.sync.enabled || !this.syncFiles || this.closed) return;
         clearTimeout(this.syncTimer);
         this.syncState.pending = true;
+        if (this.syncState.busy) return;
         this.syncTimer = setTimeout(() => { this.syncNow().catch(() => {}); }, delay);
+    }
+    /** Deletes the phone's copy in the tavern (this device keeps everything); the next sync starts from scratch. */
+    async clearSyncFiles() {
+        this.assertOpen();
+        if (!this.syncFiles) throw Error('在酒館裡開啟小手機時才能刪除酒館裡的那份');
+        if (this.syncState.running) await this.syncState.running.catch(() => {});
+        clearTimeout(this.syncTimer);
+        const removed = await removeSync(this.syncFiles);
+        this.#syncMemory({});
+        this.syncState = { ...this.syncState, pending: false, error: '', lastAt: 0, remote: null, lastResult: null };
+        this.emit('sync', this.syncStatus());
+        return removed;
     }
     /** One sync with the tavern: takes what changed there, writes what changed here. */
     async syncNow({ deviceName = '' } = {}) {
         this.assertOpen();
+        if (this.backupRestoring) { await this.backupRestoring; return this.syncNow({deviceName}); }
         if (!this.syncFiles) throw Error(worldText('在酒館裡開啟傳音玉符時才能儲存到酒館'));
         if (this.syncState.busy) return this.syncState.running;
         clearTimeout(this.syncTimer);
         const stores = {
-            read: async part => part === 'chats' ? this.chats.exportThreads() : part === 'moments' ? this.moments.exportPosts() : (await this.library.exportRows([part]))[part],
+            read: async part => part === 'paint' ? (await this.paintRows()).filter(work => !tooBigToSync(work)) : PART_KINDS[part] ? this.partRows(part) : part === 'chats' ? this.chats.exportThreads() : part === 'moments' ? this.moments.exportPosts() : part === 'memories' ? this.exportChatMemories() : part === 'assistant' ? this.exportAssistantThreads() : (await this.library.exportRows([part]))[part],
             write: async (part, items, options) => {
                 if (part === 'chats') await this.chats.importThreads(items, options);
                 else if (part === 'moments') await this.moments.importPosts(items, options);
+                else if (part === 'memories') await this.importChatMemories(items, {...options, notifySync: false});
+                else if (part === 'assistant') await this.importAssistantThreads(items, {...options, notifySync: false});
+                else if (part === 'paint') {
+                    // What came from the tavern is a file of layers: opened before the store's transaction starts.
+                    const opened = await Promise.all(items.map(async row => row.blob ? { ...row, ...withBlobs(JSON.parse(await row.blob.text())), blob: undefined } : row));
+                    await this.paintWorks.importWorks(opened, { ...options, skip: tooBigToSync });
+                }
+                else if (PART_KINDS[part]) await this.putPartRows(part, items, options);
                 else await this.library.importRows({ [part]: items }, options);
             },
-            photoBlob: row => row.blob,
+            fileBlob: async (part, row) => {
+                if (part !== 'paint') return row.blob;
+                const work = await this.paintWorks.get(row.id);
+                return new Blob([await rowJSON({ thumb: work?.thumb ?? row.thumb, layers: work?.layers || [] })], { type: 'application/json' });
+            },
         };
         this.syncState = { ...this.syncState, busy: true, pending: false, error: '' };
         this.emit('sync', this.syncStatus());
         this.syncState.running = (async () => {
             try {
-                this.syncApplying = true;
-                const result = await runSync({ stores, files: this.syncFiles, memory: this.#syncMemory(), device: this.#device(), deviceName: deviceName || this.syncDeviceName || '' });
-                this.#syncMemory(result.memory);
-                this.syncState = { ...this.syncState, busy: false, error: '', lastAt: Date.now(), remote: result.remote, lastResult: { pulled: result.pulled, pushed: result.pushed, merged: result.merged } };
+                const result = await runSync({ stores, files: this.syncFiles, memory: this.#syncMemory(), readGone: () => this.#syncMemory().gone, readRestores: () => this.#syncMemory().restores,
+                    onRevived: (revived, gone, observedRevived) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, revived]), gone: joinGone([current.gone, gone]), observedRevived}); },
+                    onPartApplied: (part, versions) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, {[part]: versions}])}); },
+                    device: this.#device(), deviceName: deviceName || this.syncDeviceName || '' });
+                // Deletions made while it ran are kept too.
+                this.#syncMemory({ ...result.memory, gone: joinGone([result.memory.gone, this.#syncMemory().gone]), revived: joinGone([result.memory.revived, this.#syncMemory().revived]) });
+                const preferences = [...result.pulled, ...result.merged].includes('photos') ? await this.getPhone() : null;
+                this.syncState = { ...this.syncState, error: '', lastAt: Date.now(), remote: result.remote, lastResult: { pulled: result.pulled, pushed: result.pushed, merged: result.merged } };
+                // Only these refresh notifications came from syncing. User writes during network waits stay dirty.
                 for (const part of [...result.pulled, ...result.merged]) {
-                    if (part === 'chats') this.emit('chat', { threadId: '' });
-                    else if (part === 'moments') this.emit('moments', {});
-                    else this.emit('library', { collection: part });
+                    if (part === 'vibes') await this.loadVibes();
+                    if (part === 'references') await this.loadReferences();
+                    this.syncApplying = true;
+                    try {
+                        if (part === 'chats') this.emit('chat', { threadId: '' });
+                        else if (part === 'moments') this.emit('moments', {});
+                        else if (part === 'memories') this.emit('memory', {threadId: '', reset: true});
+                        else if (part === 'assistant') this.emit('assistant', {threadId: '', restored: true});
+                        else if (part === 'vibes') this.emit('draw', { vibes: true });
+                        else if (part === 'references') {}
+                        else if (PART_KINDS[part] || part === 'paint') this.partsChanged(part);
+                        else this.emit('library', { collection: part });
+                    } finally { this.syncApplying = false; }
                 }
-                if ([...result.pulled, ...result.merged].includes('photos')) this.emit('phone', { preferences: await this.getPhone() });
+                if (preferences) this.emit('phone', { preferences });
                 return clone(result);
             } catch (error) {
-                this.syncState = { ...this.syncState, busy: false, error: error.message || '同步失败' };
+                this.syncState = { ...this.syncState, busy: false, error: error.message || '同步失敗' };
                 throw error;
             } finally {
                 this.syncApplying = false;
+                this.syncState.busy = false;
                 delete this.syncState.running;
+                if (this.syncState.pending) this.scheduleSync(200);
                 this.emit('sync', this.syncStatus());
             }
         })();
@@ -711,7 +1335,7 @@ export class PhoneBackend {
         const p = patch && typeof patch === 'object' ? patch : {};
         const text = normalizeText({ ...this.settings.text, ...Object.fromEntries(['source', 'active', 'presets'].filter(key => key in p).map(key => [key, clone(p[key])])) });
         const active = text.presets.find(x => x.id === text.active);
-        for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens']) if (key in p) active[key] = p[key];
+        for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream', 'proxy', 'profile']) if (key in p) active[key] = p[key];
         return normalizeText(text);
     }
     saveText(patch) {
@@ -727,148 +1351,256 @@ export class PhoneBackend {
      * Writes phone text (chat, 朋友圈, calls, picture plans) with the chosen model. context: the tavern context, used
      * when the source is the tavern's model. request: {prompt, responseLength?, ...} as for generateRaw.
      */
-    async generateText(context, request) {
+    /** signal: the request is let go (停止回覆). Kept out of the request log, which keeps copies of the request. */
+    async generateText(context, { use = 'other', signal, ...request }) {
+        const current = activeText(this.settings.text);
+        const result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat'));
+        const answer = typeof result === 'object' && result !== null ? String(result.text || '').trimEnd() + (/^(length|max_tokens|MAX_TOKENS)$/.test(result.meta?.finish || '') ? '（回覆達到長度上限，末句可能未寫完）' : '') : result;
+        this.ledger.text(use, request.prompt, answer);
+        return answer;
+    }
+    async generateTextRaw(context, request, signal, details = false) {
         const text = activeText(this.settings.text);
-        if (text.source === 'custom') return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength });
+        if (text.source === 'custom') {
+            if (text.profile) return tavernProfileRequest({ context, text, prompt: request.prompt, responseLength: request.responseLength, signal, details });
+            return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: this.textFetch, signal, details });
+        }
         if (!context?.generateRaw) throw Error('當前酒館版本不支援後臺生成');
+        const valid = this.spaceGuard(), visit = this.space;
+        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
+    }
+    async generateTavernText(context, request) {
         // The chat-completion request the tavern builds is kept, so an empty answer can be asked again as a stream:
         // "假流式" channels only answer streamed requests, and the tavern's background generation never streams.
-        const source = context.eventSource, event = context.eventTypes?.CHAT_COMPLETION_SETTINGS_READY, last = JSON.stringify(asMessages(request.prompt).at(-1)?.content ?? '');
+        // A length the task asks for replaces the tavern's own for that request: the tavern's, when longer, is kept.
+        const own = context?.mainApi === 'openai' ? context.chatCompletionSettings?.openai_max_tokens : 0;
+        const {background, ...localRequest} = request;
+        request = localRequest;
+        const outgoing=tavernTextRequest(request.responseLength ? {...request, responseLength: answerRoom(request.responseLength, own)} : request);
+        const source = context.eventSource, event = context.eventTypes?.CHAT_COMPLETION_SETTINGS_READY, last = JSON.stringify(asMessages(outgoing.prompt).at(-1)?.content ?? '');
         let payload = null;
-        const keep = data => { if (!payload && data?.type === 'quiet' && JSON.stringify(data.messages?.at?.(-1)?.content ?? '') === last) payload = clone(data); };
+        const keep = data => { if (!payload && data?.type === 'quiet' && JSON.stringify(data.messages?.at?.(-1)?.content ?? '') === last) { payload = clone(data); const id = this.requestLog.add('酒館最終請求', data); this.requestLog.finish(id, {state: '已交給酒館傳送'}); } };
         if (source?.on && event) source.on(event, keep);
         let empty = false;
         try {
-            const text = await context.generateRaw(request);
+            const text = await context.generateRaw(outgoing);
             if (String(text ?? '').trim() || !payload) return text;
             empty = true;
         } catch (error) {
             if (!payload || !/no message generated|empty/i.test(String(error?.message || ''))) throw error;
             empty = true;
         } finally { source?.removeListener?.(event, keep); }
-        if (empty) return this.streamTavern(context, payload);
+        if (empty) { const id = this.requestLog.add('文字模型重試', {reason: '普通請求為空，改用流式'}, 'warn'); this.requestLog.finish(id, {retry: true}); return this.streamTavern(context, payload); }
     }
     /** Sends the tavern's chat-completion request again with streaming on, and reads the whole answer. */
     async streamTavern(context, payload) {
         if (typeof context.getRequestHeaders !== 'function') throw Error('模型沒有返回內容');
         let response;
-        try { response = await fetch('/api/backends/chat-completions/generate', { method: 'POST', headers: context.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ...payload, stream: true }) }); }
+        try { response = await this.textFetch('/api/backends/chat-completions/generate', { method: 'POST', headers: context.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ...payload, stream: true }) }); }
         catch { throw Error('模型沒有返回內容，改用流式請求也沒連上'); }
         if (!response.ok) throw Error(`模型沒有返回內容，改用流式請求也失敗了（HTTP ${response.status}）`);
         const text = await streamText(response);
         if (!text.trim()) throw Error('模型沒有返回內容（普通請求和流式請求都試過了）');
         return text;
     }
-    /** Model ids of the custom API (also a free connection check). `draft`: options not saved yet. */
-    textModels(draft) { const text = activeText(this.textWith(draft)); return listModels({ text, key: this.textKeys.get(text.id) || '' }); }
-
-    // ---------- Drawing ----------
-    saveDraw(patch) {
-        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('繪圖設定格式無效');
-        const next = this.getState(), draw = next.draw;
-        if ('queue' in patch) draw.queue = normalizeDraw({ queue: { ...draw.queue, ...clone(patch.queue) } }).queue;
-        for (const key of ['enabled', 'auto', 'guard', 'fold', 'strip']) if (key in patch) { if (typeof patch[key] !== 'boolean') throw Error('開關設定無效'); draw[key] = patch[key]; }
-        if ('mode' in patch) { if (!['separate', 'inline'].includes(patch.mode)) throw Error('配圖方式無效'); draw.mode = patch.mode; }
-        if ('vibe' in patch) draw.vibe = normalizeVibeSettings({ ...draw.vibe, ...clone(patch.vibe || {}) });
-        if ('relay' in patch) {
-            const relay = patch.relay && typeof patch.relay === 'object' ? patch.relay : {};
-            draw.relay = { url: 'url' in relay ? relayUrl(relay.url) : draw.relay.url, assumeOpus: 'assumeOpus' in relay ? !!relay.assumeOpus : draw.relay.assumeOpus };
-            this.subscription = null;
-        }
-        if ('params' in patch) draw.params = normalizeDrawParams({ ...draw.params, ...clone(patch.params) });
-        if ('engine' in patch) { if (!DRAW_ENGINES.includes(patch.engine)) throw Error('繪圖引擎無效'); draw.engine = patch.engine; }
-        if ('gpt' in patch) {
-            const g = patch.gpt && typeof patch.gpt === 'object' ? clone(patch.gpt) : {};
-            if ('url' in g) g.url = gptBase(g.url);
-            if ('model' in g && !/^[\w.:/-]{1,80}$/.test(String(g.model).trim())) throw Error('模型名稱無效');
-            draw.gpt = normalizeGpt({ ...draw.gpt, ...g });
-        }
-        if ('comfy' in patch) {
-            const c = patch.comfy && typeof patch.comfy === 'object' ? clone(patch.comfy) : {};
-            if ('url' in c) c.url = comfyUrl(c.url);
-            if ('workflow' in c) c.workflow = checkWorkflow(c.workflow);
-            draw.comfy = normalizeComfy({ ...draw.comfy, ...c });
-        }
-        // The 画风 picked belongs to the engine in use.
-        if ('activeStyle' in patch) { if (!draw.styles.some(s => s.id === patch.activeStyle)) throw Error('畫風預設不存在'); if (draw.engine === 'nai') draw.activeStyle = patch.activeStyle; else draw[draw.engine].style = patch.activeStyle; }
-        if ('activePreset' in patch) { if (!draw.presets.some(p => p.id === patch.activePreset)) throw Error('繪圖預設不存在'); draw.activePreset = patch.activePreset; }
-        this.save(next);
-        return clone(this.settings.draw);
-    }
-    saveStyle(value) {
-        if (!value || typeof value !== 'object' || !String(value.name || '').trim()) throw Error('請填寫畫風名稱');
-        const next = this.getState(), style = { id: value.id || crypto.randomUUID(), name: String(value.name).trim(), artist: String(value.artist || ''), positive: String(value.positive || ''), negative: String(value.negative || '') };
-        const index = next.draw.styles.findIndex(s => s.id === style.id);
-        if (index < 0) next.draw.styles.push(style); else next.draw.styles[index] = style;
-        this.save(next);
-        return clone(this.settings.draw.styles.find(s => s.id === style.id));
-    }
-    deleteStyle(id) {
-        const next = this.getState();
-        if (next.draw.styles.length === 1) throw Error('請至少保留一個畫風預設');
-        next.draw.styles = next.draw.styles.filter(s => s.id !== id);
-        return this.save(next).draw;
-    }
-    saveDrawPreset(value) {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('繪圖預設格式無效');
-        // What is saved is what the user wrote: no entries are added to it as to a preset from an older version.
-        const next = this.getState(), preset = normalizeDraw({ presets: [{ ...clone(value), id: value.id || crypto.randomUUID(), rev: DRAW_PRESET_REV }] }).presets[0];
-        validateDrawPreset(preset);
-        const index = next.draw.presets.findIndex(p => p.id === preset.id);
-        if (index < 0) next.draw.presets.push(preset); else next.draw.presets[index] = preset;
-        this.save(next);
-        return clone(preset);
-    }
-    deleteDrawPreset(id) {
-        const next = this.getState();
-        if (next.draw.presets.length === 1) throw Error('請至少保留一個繪圖預設');
-        next.draw.presets = next.draw.presets.filter(p => p.id !== id);
-        return this.save(next).draw;
-    }
-    previewDrawPrompt(preset) {
-        const draft = preset ? normalizeDraw({ presets: [clone(preset)] }).presets[0] : null;
-        if (draft) validateDrawPreset(draft);
-        const draw = this.settings.draw, used = draft || draw.presets.find(p => p.id === draw.activePreset) || draw.presets[0];
-        // 'separate' mode: the request made after a reply, with a stand-in for the reply.
-        if (draw.mode === 'separate') return planRequest(this.settings, { message: '（这里是刚写好的正文，第一段）\n（第二段……每一段前面会标上 [P1]、[P2]）', preset: used })
-            .map(m => `【${m.role}】\n${m.content}`).join('\n\n');
-        return drawPromptPlan(this.settings, used).map(entry => entry.text).join('\n\n');
-    }
-    async naiSubscription(refresh = false) {
+    // ---------- 向量模型 and 記憶 ----------
+    saveEmbed(patch) { const next = this.getState(); next.embed = normalizeEmbed({ ...this.settings.embed, ...(patch && typeof patch === 'object' ? patch : {}) }); return this.save(next).embed; }
+    embedReady() { return embedReady(this.settings.embed); }
+    /** Vectors for texts with the 向量模型 (draft: options not saved yet, for 測試連線). */
+    async visitWeb(url, options = {}) {
         this.assertOpen();
-        if (!this.novelai.configured) return null;
-        if (!refresh && this.subscription && Date.now() - this.subscription.checkedAt < 10 * 60 * 1000) return clone(this.subscription);
-        this.novelai.relay = this.settings.draw.relay.url;
-        this.subscription = await this.novelai.subscription();
-        this.emit('draw', { subscription: this.subscription });
-        return clone(this.subscription);
+        const html = await fetchWebHtml(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal, timeoutMs: options?.timeoutMs });
+        const doc = parseWebDocument(html, url);
+        if (options?.withTranscript && doc.media?.kind === 'youtube') {
+            doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
+        }
+        return doc;
+    }
+    async searchWeb(query, options = {}) {
+        this.assertOpen();
+        const pref = this.settings.chat?.webSearch?.provider || 'auto';
+        return searchWeb(query, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, provider: options?.provider || pref, braveKey: this.braveKey, signal: options?.signal, timeoutMs: options?.timeoutMs });
+    }
+    async webAsset(url, options = {}) {
+        this.assertOpen();
+        return fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
+    }
+    async embed(texts, draft = null) {
+        const embed = draft ? normalizeEmbed({ ...this.settings.embed, ...draft, enabled: true }) : this.settings.embed, vectors = await embedTexts({ embed, key: this.embedKey, texts, fetch: this.embedFetch });
+        if (!draft) this.ledger.embed(texts);
+        return vectors;
+    }
+    async embedModels(draft) {
+        const url = normalizeEmbed({ ...this.settings.embed, ...(draft || {}) }).url;
+        try { return await listModels({ text: { url }, key: this.embedKey }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
+    }
+    /** A chat's memory book (an empty one when nothing is written yet). */
+    async exportChatMemories() { return normalizeMemoryBooks(await this.memoryStore.list('memory')); }
+    async exportAssistantThreads() { return assistantTransferRows(await this.apps.list()); }
+    async importChatMemories(rows, {replace = false, merge, restoring = false, notifySync = true} = {}) {
+        const incoming = normalizeMemoryBooks(rows), changed = new Set();
+        await this.memoryStore.transformKinds(['memory', 'vectors'], docs => {
+            const current = normalizeMemoryBooks(docs.filter(row => row.kind === 'memory'));
+            const selected = normalizeMemoryBooks(merge ? merge(current) : incoming);
+            const next = new Map((replace ? [] : current).map(row => [row.id, row]));
+            for (const row of selected) {
+                const old = current.find(item => item.id === row.id);
+                next.set(row.id, restoring ? {...row, at: Math.max(Date.now(), (old?.at || 0) + 1)} : row);
+            }
+            // A replaced/forgotten book stays as an empty record so old devices cannot revive its summaries.
+            if (replace && restoring) for (const old of current) if (!next.has(old.id)) next.set(old.id, {...emptyBook(old.threadId, old.name), at: Math.max(Date.now(), old.at + 1)});
+            for (const old of current) if (JSON.stringify(old) !== JSON.stringify(next.get(old.id))) changed.add(old.threadId);
+            for (const row of next.values()) if (!current.some(old => old.id === row.id)) changed.add(row.threadId);
+            return [...next.values(), ...docs.filter(row => row.kind === 'vectors' && !changed.has(row.threadId))];
+        });
+        if (restoring) this.reviveSync('memories', incoming.map(row => row.id));
+        for (const threadId of changed) this.emit('memory', {threadId, reset: true, persisted: notifySync});
+        return incoming.length;
+    }
+    async importAssistantThreads(rows, {replace = false, merge, restoring = false, notifySync = true} = {}) {
+        const incoming = normalizeAssistantThreads(rows), changed = new Set(), removed = new Set();
+        const restoringIds = new Set(restoring ? incoming.map(row => row.id) : []);
+        const gone = this.#syncMemory().gone?.assistant || {};
+        let removedAfter = 0;
+        await this.apps.transformKinds(['assistant', 'memory', 'vectors'], docs => {
+            const current = assistantTransferRows(docs), byId = new Map(docs.map(row => [row.id, row]));
+            const selected = normalizeAssistantThreads(merge ? merge(current) : incoming);
+            const next = new Map((replace ? [] : current).map(row => [row.id, row]));
+            for (const row of selected) next.set(row.id, row);
+            const result = docs.filter(row => row.kind !== 'assistant' && !String(row.threadId || '').startsWith('assistant:'));
+            for (const row of current) if (!next.has(row.id)) { changed.add(row.id); removed.add(row.id); removedAfter = Math.max(removedAfter, row.restoredAt || 0, row.updatedAt || 0); }
+            for (const row of next.values()) {
+                const old = byId.get(row.id), exported = current.find(item => item.id === row.id);
+                if (!restoringIds.has(row.id) && JSON.stringify(row) === JSON.stringify(exported)) {
+                    result.push(old, ...[bookId(row.id), 'vec:' + row.id].map(id => byId.get(id)).filter(Boolean));
+                    continue;
+                }
+                changed.add(row.id);
+                const {memory, ...thread} = row;
+                thread.revision = Math.max(Date.now(), (old?.revision || 0) + 1);
+                thread.memoryRevision = Math.max(Date.now(), (old?.memoryRevision || 0) + 1);
+                if (restoringIds.has(row.id)) thread.at = thread.updatedAt = thread.restoredAt = Math.max(Date.now() + 1, (old?.updatedAt || 0) + 1, (gone[row.id] || 0) + 1, (row.restoredAt || 0) + 1);
+                result.push(thread);
+                if (memory) result.push({...memory, memoryRevision: thread.memoryRevision});
+            }
+            return result;
+        });
+        if (restoring) { this.noteGone('assistant', [...removed], removedAfter); this.reviveSync('assistant', incoming.map(row => row.id)); }
+        for (const threadId of changed) this.emit('assistant', {threadId, restored: true, memoryReset: true, deleted: removed.has(threadId), persisted: notifySync});
+        return incoming.length;
+    }
+    async memoryBook(threadId) { return (await this.memoryStore.get(bookId(threadId))) || {...emptyBook(threadId), at: 0}; }
+    /** Changes a chat's book in one transaction: change(book) returns the new book. Made first when missing. */
+    async memoryChange(threadId, change, name = '', expectedBook) {
+        this.assertOpen();
+        const id = bookId(threadId);
+        let saved;
+        await this.memoryStore.transformKinds(['memory'], docs => {
+            const current = docs.find(row => row.id === id) || {...emptyBook(threadId), at: 0};
+            if (expectedBook && JSON.stringify(cleanBook(current, current.at)) !== JSON.stringify(cleanBook(expectedBook, expectedBook.at))) throw Error('聊天記憶已變化，這次整理沒有寫入');
+            if (!current.name) current.name = name;
+            saved = cleanBook({...change(clone(current)), threadId}, Math.max(Date.now(), current.at + 1));
+            return [...docs.filter(row => row.id !== id), saved];
+        });
+        this.emit('memory', { threadId, persisted: true });
+        return saved;
     }
     /**
-     * The relay (or NovelAI itself) checked from the phone: the drawing route by an empty request that draws nothing,
-     * and the subscription. {relay, draw: {ok, status}, subscription: {ok, tier} | {ok: false, status, message}}.
+     * Deleted messages leave the chat's memory too: with nothing said left in the chat, the memory goes as when the chat
+     * is deleted; otherwise the summaries that held them are written again (core/memory.js pruneBook). Before this, a
+     * chat emptied message by message kept its summaries, and with 一直帶著 on the story still knew it all.
      */
-    async naiProbe() {
-        this.assertOpen();
-        if (!this.novelai.configured) throw Error('還沒有填寫 NovelAI 金鑰');
+    async memoryAfterDelete(threadId, before, after) {
+        const kept = new Set((after?.messages || []).map(m => m.id)), gone = (before?.messages || []).filter(m => !kept.has(m.id) && m.kind !== 'system');
+        if (!gone.length) return;
+        if (!(after?.messages || []).some(m => m.kind !== 'system')) return this.memoryForget(threadId);
+        const book = await this.memoryBook(threadId), next = pruneBook(book, gone.map(m => m.at), after.messages);
+        if (next !== book) await this.memoryChange(threadId, () => next);
+    }
+    memoryVectors(threadId) { return this.memoryStore.get('vec:' + threadId); }
+    memorySaveVectors(threadId, doc) { return this.memoryStore.put([{ ...doc, id: 'vec:' + threadId, kind: 'vectors', threadId, at: Date.now() }]); }
+    async memoryForget(threadId) {
+        await this.memoryStore.transformKinds(['memory', 'vectors'], docs => {
+            const old = docs.find(row => row.id === bookId(threadId));
+            return [...docs.filter(row => row.id !== bookId(threadId) && row.id !== 'vec:' + threadId), {...emptyBook(threadId), at: Math.max(Date.now(), (old?.at || 0) + 1)}];
+        });
+        this.emit('memory', { threadId, reset: true, persisted: true });
+    }
+    /** Model ids of the custom API (also a free connection check). `draft`: options not saved yet. */
+    textModels(draft) { const text = activeText(this.textWith(draft)); return listModels({ text, key: this.textKeys.get(text.id) || '', fetch: this.textFetch }); }
+
+    // ---------- Drawing ----------
+    assertImageIdle(action = '換生圖引擎或賬號連線') { this.assertOpen(); if (this.drawQueue.pending) throw Error(`還有圖片正在生成或排隊，請等完成或取消佇列後再${action}`); }
+    activateImageKeys() {
+        this.novelai.setKey(this.imageKeys.nai.get(this.settings.draw.connections.nai.active) || '');
         this.novelai.relay = this.settings.draw.relay.url;
-        const draw = await this.novelai.probe();
-        let subscription;
-        try { const s = await this.naiSubscription(true); subscription = { ok: true, tier: s.tier }; }
-        catch (error) { subscription = { ok: false, status: error.status || 0, message: error.message }; }
-        return { relay: !!this.settings.draw.relay.url, draw, subscription };
+        this.gptKey = this.imageKeys.gpt.get(this.settings.draw.connections.gpt.active) || '';
+        this.subscription = null;
+        this.imageConnectionRevision++;
     }
-    /** Whether params cost Anlas. free: true (covered), false (costs Anlas), null (subscription unknown). */
-    drawQuote(params, engine = this.settings.draw.engine) {
-        if (engine !== 'nai') return this.engineQuote(engine, params);
-        const requested = normalizeDrawParams(params || this.settings.draw.params);
-        const effective = this.settings.draw.guard ? guardParams(requested) : requested;
-        // Through a relay that does not pass the subscription on, the user may say the account is Opus: small non-V5 images count as free.
-        const relay = this.settings.draw.relay, subscription = this.subscription || (relay.url && relay.assumeOpus ? { unlimited: true, active: true, usage: null, assumed: true } : null);
-        // Vibes: encoding one (first use) and every vibe past four cost Anlas, so such a picture is not free.
-        const vibes = this.vibePlan(effective.model), vibeAnlas = (vibes.encode + vibes.extra) * VIBE_ANLAS, free = isFree(effective, subscription);
-        return { params: effective, clamped: JSON.stringify(effective) !== JSON.stringify(requested), free: vibeAnlas && free !== false ? false : free, guard: this.settings.draw.guard,
-            v5: isV5(effective.model), usage: this.subscription?.usage ? clone(this.subscription.usage) : null, vibes, vibeAnlas };
+    storeImageKeys(engine, map) {
+        this.keyStore.save(engine, joinTextKeys(map));
+        this.imageKeys[engine] = map;
+        this.activateImageKeys();
+        this.emit('keys', {engine, configured: this.keyStatus(engine)});
     }
+    commitImageConnection(next, engine, map) {
+        // Validate before either store is touched. A synchronous key-storage failure must not leave a new
+        // address paired with the previous secret; a host persistence failure restores the previous keys.
+        validateSettings(normalizeSettings(next));
+        const before = this.imageKeys[engine];
+        this.keyStore.save(engine, joinTextKeys(map));
+        this.imageKeys[engine] = map;
+        try { this.save(next); }
+        catch (error) { this.imageKeys[engine] = before; this.keyStore.save(engine, joinTextKeys(before)); throw error; }
+        this.activateImageKeys();
+        this.emit('keys', {engine, configured: this.keyStatus(engine)});
+    }
+    imageConnectionList(engine) {
+        if (!['nai', 'gpt'].includes(engine)) throw Error('生圖引擎無效');
+        const group = this.settings.draw.connections[engine];
+        return group.presets.map(p => ({...clone(p), current: p.id === group.active, configured: this.imageKeys[engine].has(p.id), tail: hintTail(this.imageKeys[engine].get(p.id))}));
+    }
+    /** Missing id creates and selects an empty connection; a blank key keeps its saved key. */
+    saveImageConnection(engine, patch = {}) {
+        this.imageConnectionList(engine); this.assertImageIdle();
+        const next = this.getState(), group = next.draw.connections[engine];
+        const id = patch.id || crypto.randomUUID(), old = group.presets.find(p => p.id === id);
+        if (patch.id && !old) throw Error('這組生圖連線已經不在了');
+        const name = String(patch.name ?? old?.name ?? `連線 ${group.presets.length + 1}`).trim();
+        if (!name || name.length > 60) throw Error('請填寫連線名稱（最多 60 字）');
+        const url = (engine === 'nai' ? relayUrl : gptBase)(patch.url ?? old?.url ?? '');
+        const item = {id, name, url};
+        if (engine === 'nai') item.assumeOpus = patch.assumeOpus ?? old?.assumeOpus ?? false;
+        else { item.model = String(patch.model ?? old?.model ?? 'gpt-image-1').trim(); if (!/^[\w.:/-]{1,80}$/.test(item.model)) throw Error('模型名稱無效'); }
+        const typed = String(patch.key ?? '').trim();
+        // The public editing API accepts one key, never the internal backup representation.
+        if (typed.includes('\t') || typed.includes('\n')) throw Error('每組連線請填寫一個金鑰');
+        const key = typed ? validateKey(engine, typed) : '';
+        if (old) group.presets[group.presets.indexOf(old)] = item; else group.presets.push(item);
+        group.active = id; applyImageConnection(next.draw, engine);
+        const map = new Map(this.imageKeys[engine]);
+        if (key) map.set(id, key);
+        this.commitImageConnection(next, engine, map);
+        return this.imageConnectionList(engine).find(p => p.id === id);
+    }
+    selectImageConnection(engine, id) {
+        if (!this.imageConnectionList(engine).some(p => p.id === id)) throw Error('這組生圖連線已經不在了');
+        const next = this.getState(); next.draw.connections[engine].active = id;
+        applyImageConnection(next.draw, engine); this.save(next);
+    }
+    deleteImageConnection(engine, id) {
+        const list = this.imageConnectionList(engine);
+        if (!list.some(p => p.id === id)) throw Error('這組生圖連線已經不在了');
+        if (list.length < 2) throw Error('請至少保留一組生圖連線');
+        this.assertImageIdle();
+        const next = this.getState(), group = next.draw.connections[engine];
+        group.presets = group.presets.filter(p => p.id !== id);
+        if (group.active === id) group.active = group.presets[0].id;
+        applyImageConnection(next.draw, engine);
+        const map = new Map(this.imageKeys[engine]); map.delete(id); this.commitImageConnection(next, engine, map);
+    }
+    // ComfyUI, 繪圖 settings, 畫風, 繪圖預設, the prompt preview and the NovelAI subscription: core/backend-draw.js.
     // ---------- Vibes ----------
     async loadVibes() { const rows = await this.library.listVibes(); this.vibes = new Map(rows.map(row => [row.id, { ...row.meta, id: row.id, name: row.name }])); }
     listVibes() { return [...this.vibes.values()].map(clone); }
@@ -877,33 +1609,52 @@ export class PhoneBackend {
         if (!row) throw Error('這個 Vibe 已經不在了');
         try { return JSON.parse(await row.blob.text()); } catch { throw Error('這個 Vibe 的資料壞了，請刪掉重新匯入'); }
     }
+    async changeVibe(id, change, {allowNew = false} = {}) {
+        this.vibeChanges ||= new Map();
+        const prior = this.vibeChanges.get(id) || Promise.resolve();
+        const task = prior.catch(() => {}).then(async () => this.storeVibe(await change(allowNew && !this.vibes.has(id) ? null : await this.vibeDoc(id))));
+        this.vibeChanges.set(id, task);
+        try { return await task; } finally { if (this.vibeChanges.get(id) === task) this.vibeChanges.delete(id); }
+    }
+    /** Import and editing share one queue per Vibe, including its first creation. */
+    async mergeImportedVibe(doc) {
+        let added = false;
+        await this.changeVibe(doc.id, latest => {
+            added = !latest;
+            return latest ? mergeVibe(latest, doc) : doc;
+        }, {allowNew: true});
+        return added;
+    }
+    /** Swappable in tests (no canvas there). */
+    shrinkVibeImage(base64) { return smallVibeImage(base64); }
     async storeVibe(doc) {
         if (!doc.thumbnail && doc.image) { const thumb = await vibeThumbnail(doc.image); if (thumb) doc = { ...doc, thumbnail: thumb }; }
+        // The picture is kept small; the vibe keeps its id (taken from the picture it was made from), so groups and
+        // a later import of the same picture still find it.
+        if (doc.image) { const small = await this.shrinkVibeImage(doc.image); if (small !== doc.image) doc = { ...doc, image: small }; }
         const summary = vibeSummary(doc);
         await this.library.saveVibe({ id: doc.id, name: doc.name, meta: summary, blob: new Blob([JSON.stringify(doc)], { type: 'application/json' }) });
         this.vibes.set(doc.id, summary);
+        this.emit('draw', { vibes: true });
         return summary;
     }
     /**
-     * Imports vibe files (.naiv4vibe, .naiv4vibebundle, 智绘姬 exports) and pictures. A vibe already saved gains what it
-     * lacked (encodings, image); groups in the files become groups here. names: a vibe already saved also takes the name
-     * 智绘姬 gives it (importing from 智绘姬 again). {added, updated, renamed, groups, errors: [{name, message}]}.
+     * Imports vibe files (.naiv4vibe, .naiv4vibebundle, 智繪姬 exports, which 全部匯出 writes too) and pictures. A vibe
+     * already saved gains what it lacked (encodings, image); groups in the files become groups here.
+     * {added, updated, groups, errors: [{name, message}]}.
      */
-    async importVibes(files, { names = false } = {}) {
+    async importVibes(files) {
         this.assertOpen();
-        const result = { added: 0, updated: 0, renamed: 0, groups: 0, errors: [] }, groups = [];
+        const result = { added: 0, updated: 0, groups: 0, errors: [] }, groups = [];
         for (const file of [...(files || [])]) {
             const name = String(file?.name || 'vibe');
             try {
-                const picture = /^image\//.test(file.type || '') && !/\.naiv4vibe/i.test(name) || /\.(png|jpe?g|webp|avif|gif)$/i.test(name) && !/\.naiv4vibe/i.test(name);
-                const found = picture ? { vibes: [await imageVibe(name, await this.base64(file))], groups: [] } : await readVibeFile(name, await file.text());
+                // By how the name ends: x.naiv4vibebundle.png is a picture with a vibe in it.
+                const picture = !/\.naiv4vibe(bundle)?$/i.test(name) && (/^image\//.test(file.type || '') || /\.(png|jpe?g|webp|avif|gif)$/i.test(name));
+                const carried = picture ? await embeddedVibeFile(await file.arrayBuffer()).catch(() => null) : null;
+                const found = picture && !carried ? { vibes: [await imageVibe(name, await this.base64(file), '', this.settings.draw.params.model)], groups: [] } : await readVibeFile(name, carried || await file.text());
                 for (const doc of found.vibes) {
-                    if (this.vibes.has(doc.id)) {
-                        const merged = mergeVibe(await this.vibeDoc(doc.id), doc);
-                        if (names && found.named?.includes(doc.id) && merged.name !== doc.name) { merged.name = doc.name; result.renamed++; }
-                        await this.storeVibe(merged); result.updated++;
-                    }
-                    else { await this.storeVibe(doc); result.added++; }
+                    if (await this.mergeImportedVibe(doc)) result.added++; else result.updated++;
                 }
                 groups.push(...found.groups);
             } catch (error) { result.errors.push({ name, message: error.message }); }
@@ -928,12 +1679,68 @@ export class PhoneBackend {
         this.emit('draw', { vibes: true });
         return result;
     }
-    /** Renames a vibe or sets its own strength (used when it is used alone, and as the default when added to a group). */
+    /** Makes the pictures of the vibes saved before small (see smallVibeImage): {count, before, after} in bytes. */
+    async compactVibes() {
+        this.assertOpen();
+        const rows = await this.library.listVibes();
+        let count = 0;
+        for (const row of rows) {
+            const doc = await this.vibeDoc(row.id);
+            if (!doc.image) continue;
+            const small = await this.shrinkVibeImage(doc.image);
+            if (small === doc.image) continue;
+            await this.changeVibe(row.id, latest => ({...latest, image: latest.image === doc.image ? small : latest.image}));
+            count++;
+        }
+        const total = list => list.reduce((n, row) => n + (row.size || 0), 0);
+        this.emit('draw', { vibes: true });
+        return { count, before: total(rows), after: total(await this.library.listVibes()) };
+    }
+    /** A picture (PNG, as a Blob) with the vibes of exportVibes' target inside, where NovelAI's app reads them: {name, blob}. */
+    async embedVibes(target, picture, name = '') {
+        const file = await this.exportVibes(target), text = await file.blob.text();
+        const stem = String(name || '').replace(/\.[^.]+$/, '') || file.name.replace(/\.[^.]+$/, '');
+        return { name: `${stem}.${target.group ? 'naiv4vibebundle' : 'naiv4vibe'}.png`, blob: new Blob([embedVibeFile(await picture.arrayBuffer(), text)], { type: 'image/png' }) };
+    }
+    /** Vibes read from a picture's parameters (they are encodings there): kept, and used as a group, or added to the group in use. */
+    async importPictureVibes(list, { model, name = '讀入的 Vibe', append = false } = {}) {
+        this.assertOpen();
+        const items = [];
+        if (!vibeKey(model)) model = 'nai-diffusion-4-5-full';
+        for (const [i, v] of (list || []).entries()) {
+            const doc = await encodingVibe(`${name} ${i + 1}`, v.encoding, model, v.ie, v.strength);
+            await this.mergeImportedVibe(doc);
+            items.push({ vibe: doc.id, strength: vibeStrength(v.strength) });
+        }
+        if (!items.length) return null;
+        const next = this.getState(), v = next.draw.vibe, using = append && v.use.kind === 'group' ? v.groups.find(g => g.id === v.use.id) : null;
+        if (using) { for (const item of items) if (!using.items.some(x => x.vibe === item.vibe)) using.items.push(item); }
+        else {
+            const taken = new Set(v.groups.map(g => g.name));
+            let groupName = name, n = 1;
+            while (taken.has(groupName)) groupName = `${name} (${++n})`;
+            const id = crypto.randomUUID();
+            v.groups.push({ id, name: groupName, items });
+            v.use = { kind: 'group', id };
+        }
+        v.enabled = true;
+        next.draw.vibe = normalizeVibeSettings(v);
+        this.save(next);
+        this.emit('draw', { vibes: true });
+        return items.length;
+    }
+    /** Renames a vibe, sets its own strength (used when it is used alone, and as the default when added to a group) or its 提取資訊量. */
     async updateVibe(id, patch = {}) {
-        const doc = await this.vibeDoc(id);
-        if ('name' in patch) { const name = String(patch.name || '').trim().slice(0, 80); if (!name) throw Error('請填寫 Vibe 名字'); doc.name = name; }
-        if ('strength' in patch) doc.importInfo.strength = vibeStrength(patch.strength, doc.importInfo.strength);
-        const summary = await this.storeVibe(doc);
+        const summary = await this.changeVibe(id, async doc => {
+            if ('name' in patch) { const name = String(patch.name || '').trim().slice(0, 80); if (!name) throw Error('請填寫 Vibe 名字'); doc.name = name; }
+            if ('strength' in patch) doc.importInfo.strength = vibeStrength(patch.strength, doc.importInfo.strength);
+            if ('ie' in patch && vibeExtracted(patch.ie) !== doc.importInfo.information_extracted) {
+                // Without its picture a vibe has only the encodings it came with.
+                if (!doc.image) throw Error('這個 Vibe 沒有原圖，不能改提取資訊量');
+                doc.importInfo.information_extracted = vibeExtracted(patch.ie); doc.importInfo.picked = true;
+            }
+            return doc;
+        });
         this.emit('draw', { vibes: true });
         return clone(summary);
     }
@@ -943,7 +1750,9 @@ export class PhoneBackend {
     async deleteVibes(ids) {
         this.assertOpen();
         const gone = new Set([...(ids || [])].map(String).filter(id => this.vibes.has(id)));
+        if (gone.size) this.assertImageIdle('刪除 Vibe');
         for (const id of gone) { await this.library.deleteVibe(id); this.vibes.delete(id); }
+        this.noteGone('vibes', [...gone]);
         const next = this.getState(), v = next.draw.vibe;
         for (const group of v.groups) group.items = group.items.filter(item => !gone.has(item.vibe));
         if (v.use.kind === 'vibe' && gone.has(v.use.id)) v.use = { kind: '', id: '' };
@@ -951,16 +1760,25 @@ export class PhoneBackend {
         this.emit('draw', { vibes: true });
         return gone.size;
     }
-    /** A file to save: {vibe: id} → .naiv4vibe; {group: id} → .naiv4vibebundle; {all: true} → everything, in the 智绘姬 form. */
+    /**
+     * A file to save: {vibe: id} → .naiv4vibe; {group: id} → .naiv4vibebundle; {all: true} → everything, in the 智繪姬 form.
+     * encodings: without the pictures, only what the model in use needs (it cannot be encoded again for anything else).
+     */
     async exportVibes(target = {}) {
         const safe = name => String(name).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60) || 'vibe';
-        if (target.vibe) { const doc = await this.vibeDoc(target.vibe); // Not marked as JSON: saving would add .json after .naiv4vibe.
+        const asked = async doc => {
+            if (!target.encodings) return doc;
+            const only = await encodingsOnly(doc, this.settings.draw.params.model);
+            if (!only) throw Error(`「${doc.name}」還沒有當前模型和提取資訊量的編碼：先用它畫一張，或者換成有編碼的模型`);
+            return only;
+        };
+        if (target.vibe) { const doc = await asked(await this.vibeDoc(target.vibe)); // Not marked as JSON: saving would add .json after .naiv4vibe.
             return { name: safe(doc.name) + '.naiv4vibe', blob: new Blob([singleFile(doc)], { type: 'application/octet-stream' }) }; }
         if (target.group) {
             const group = this.settings.draw.vibe.groups.find(g => g.id === target.group);
             if (!group) throw Error('這個 Vibe 組已經不在了');
             const entries = [];
-            for (const item of group.items) if (this.vibes.has(item.vibe)) entries.push({ doc: await this.vibeDoc(item.vibe), strength: item.strength });
+            for (const item of group.items) if (this.vibes.has(item.vibe)) entries.push({ doc: await asked(await this.vibeDoc(item.vibe)), strength: item.strength });
             if (!entries.length) throw Error('這個組裡沒有 Vibe');
             return { name: safe(group.name) + '.naiv4vibebundle', blob: new Blob([bundleFile(entries)], { type: 'application/octet-stream' }) };
         }
@@ -973,24 +1791,38 @@ export class PhoneBackend {
     /**
      * The vibes a picture with this model would use (see VibePlan in ui/backend-client.d.ts). The free-tier guard keeps
      * the first four; a vibe without an encoding for the model is encoded first (2 Anlas), or left out without a picture.
+     * V3 takes the pictures themselves: nothing is encoded, and a vibe without its picture is left out. One switched off
+     * in its group is not used.
      */
     vibePlan(model) {
-        const v = this.settings.draw.vibe, empty = { on: false, model: !!vibeKey(model), used: [], skipped: [], over: 0, encode: 0, extra: 0 };
+        const v = this.settings.draw.vibe, mode = vibeMode(model), empty = { on: false, model: !!mode, used: [], skipped: [], over: 0, encode: 0, extra: 0 };
         if (!v.enabled || !v.use.kind) return empty;
-        const items = v.use.kind === 'group' ? (v.groups.find(g => g.id === v.use.id)?.items || []).map(i => ({ id: i.vibe, strength: i.strength }))
+        const items = v.use.kind === 'group' ? (v.groups.find(g => g.id === v.use.id)?.items || []).filter(i => i.enabled !== false).map(i => ({ id: i.vibe, strength: i.strength }))
             : [{ id: v.use.id, strength: this.vibes.get(v.use.id)?.strength ?? 0.6 }];
         const key = vibeKey(model), used = [], skipped = [];
         for (const item of items) {
             const s = this.vibes.get(item.id);
-            if (!s) { skipped.push({ name: '已删除的 Vibe', why: 'missing' }); continue; }
-            if (!key) { skipped.push({ name: s.name, why: 'model' }); continue; }
-            const encoded = s.keys.includes(key);
+            if (!s) { skipped.push({ name: '已刪除的 Vibe', why: 'missing' }); continue; }
+            if (!mode) { skipped.push({ name: s.name, why: 'model' }); continue; }
+            if (mode === 'raw') { if (s.image) used.push({ id: item.id, name: s.name, strength: item.strength, encode: false }); else skipped.push({ name: s.name, why: 'no-encoding' }); continue; }
+            const encoded = vibeReady(s, key);
             if (!encoded && !s.image) { skipped.push({ name: s.name, why: 'no-encoding' }); continue; }
             used.push({ id: item.id, name: s.name, strength: item.strength, encode: !encoded });
         }
+        if (used.length > 16) used.length = 16;
         const over = this.settings.draw.guard ? Math.max(0, used.length - MAX_FREE_VIBES) : 0;
         if (over) used.length = MAX_FREE_VIBES;
-        return { on: true, model: !!key, used, skipped, over, encode: used.filter(u => u.encode).length, extra: Math.max(0, used.length - MAX_FREE_VIBES) };
+        return { on: true, model: !!mode, used, skipped, over, encode: used.filter(u => u.encode).length, extra: Math.max(0, used.length - MAX_FREE_VIBES) };
+    }
+    /** What a picture sends for its vibes: the encodings (encoded first where missing), or on V3 the pictures themselves. */
+    async vibeFields(used, model, signal) {
+        const normalize = this.settings.draw.vibe.normalize !== false;
+        if (vibeMode(model) === 'raw') {
+            const list = [];
+            for (const u of used) { const doc = await this.vibeDoc(u.id); list.push({ image: await rawVibeImage(doc.image), ie: doc.importInfo.information_extracted, strength: u.strength }); }
+            return rawVibeParameters(list, normalize);
+        }
+        return vibeParameters(await this.vibeEncodings(used, model, signal), normalize);
     }
     /** The encodings to send, encoding (and keeping) those missing for the model first. */
     async vibeEncodings(used, model, signal) {
@@ -1000,8 +1832,9 @@ export class PhoneBackend {
             if (!encoding) {
                 this.novelai.relay = this.settings.draw.relay.url;
                 encoding = await this.novelai.encodeVibe(doc.image, model, doc.importInfo.information_extracted, signal);
-                doc = await withEncoding(doc, key, doc.importInfo.information_extracted, encoding);
-                await this.storeVibe(doc);
+                this.spentAnlas();
+                const ie = doc.importInfo.information_extracted;
+                await this.changeVibe(u.id, latest => withEncoding(latest, key, ie, encoding));
                 if (this.subscription) this.subscription.checkedAt = 0;
                 this.emit('draw', { vibes: true });
             }
@@ -1009,7 +1842,7 @@ export class PhoneBackend {
         }
         return list;
     }
-    /** GPT and ComfyUI: GPT costs money on every picture (asked first unless 每张先问 is off); ComfyUI is the user's own. */
+    /** GPT and ComfyUI: GPT costs money on every picture (asked first unless 每張先問 is off); ComfyUI is the user's own. */
     engineQuote(engine, params) {
         const draw = this.settings.draw, orientation = orientationOf(Number(params?.width), Number(params?.height));
         const none = { on: false, model: false, used: [], skipped: [], over: 0, encode: 0, extra: 0 };
@@ -1023,74 +1856,202 @@ export class PhoneBackend {
     /** Whether pictures can be drawn with the engine in use; drawMissing() says what is missing. */
     drawReady(engine = this.settings.draw.engine) { return engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : !!this.settings.draw.comfy.url; }
     /** What to ask before a picture that costs money, for the engine in use: {title, text, note}. */
-    paidPrompt() { return this.settings.draw.engine === 'gpt' ? { title: 'GPT 生图要花钱', text: '每张图都按 OpenAI（或中转）的价格收费，确认后再画。', note: 'GPT 生图要花钱，点一下确认后再画' } : { title: '这张图会扣 Anlas', text: '超出了 NovelAI 的免费档，确认后再画。', note: '这张图会扣 Anlas，点一下确认后再画' }; }
-    drawMissing(engine = this.settings.draw.engine) { return this.drawReady(engine) ? '' : engine === 'gpt' ? '还没有填写 GPT 生图的密钥' : engine === 'comfy' ? '还没有填写 ComfyUI 地址' : '还没有填写 NovelAI 密钥'; }
+    paidPrompt() { return this.settings.draw.engine === 'gpt' ? { title: 'GPT 生圖要花錢', text: '每張圖都按 OpenAI（或中轉）的價格收費，確認後再畫。', note: 'GPT 生圖要花錢，點一下確認後再畫' } : { title: '這張圖會扣 Anlas', text: '超出了 NovelAI 的免費檔，確認後再畫。', note: '這張圖會扣 Anlas，點一下確認後再畫' }; }
+    drawMissing(engine = this.settings.draw.engine) { return this.drawReady(engine) ? '' : engine === 'gpt' ? '還沒有填寫 GPT 生圖的金鑰' : engine === 'comfy' ? '還沒有填寫 ComfyUI 地址' : '還沒有填寫 NovelAI 金鑰'; }
+    /** The GPT drawing models the saved relay (or OpenAI) offers. */
+    async gptModels() { this.assertOpen(); return gptModels({ fetch: this.imageFetch, settings: this.settings.draw.gpt, key: this.gptKey }); }
     /** ComfyUI: connection check and what it offers (models, samplers, schedulers). url: an address not saved yet. */
     async comfyCatalog(url) { this.assertOpen(); return comfyCatalog({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: comfyUrl(url ?? this.settings.draw.comfy.url) }); }
+    async comfyClips({transport, signal} = {}) { this.assertOpen(); const c = this.settings.draw.comfy; return comfyClips({fetch: this.imageFetch, url: c.url, transport: transport ?? c.loraTransport, signal}); }
+    async comfyLoras({transport, signal} = {}) { this.assertOpen(); const c = this.settings.draw.comfy; return comfyLoras({fetch: this.imageFetch, url: c.url, transport: transport ?? c.loraTransport, signal}); }
     async comfyWorkflows() { this.assertOpen(); return tavernWorkflows({ fetch: this.imageFetch, headers: this.tavernHeaders() }); }
     async comfyWorkflow(name) { this.assertOpen(); return tavernWorkflow({ fetch: this.imageFetch, headers: this.tavernHeaders(), name: String(name || '') }); }
     /** Draws with GPT or ComfyUI. Inputs are the NovelAI-shaped picture (scene prompt, one caption per person). */
-    async drawWithEngine(engine, { prompt, negative, characters, quote, signal }) {
+    async drawWithEngine(engine, { prompt, negative, characters, quote, signal, comfy, refs = [], roles = false }) {
         const draw = this.settings.draw, p = quote.params;
         if (engine === 'gpt') {
-            const text = gptPrompt({ prompt, characters });
-            const blob = await gptGenerate({ fetch: this.imageFetch, settings: draw.gpt, key: this.gptKey, prompt: text, size: `${p.width}x${p.height}`, signal });
-            return { blob, seed: -1, params: { model: draw.gpt.model, width: p.width, height: p.height }, prompt: text };
+            const paint = async list => {
+                const text = gptPrompt({ prompt, characters: list.length ? characters : characters.map(({ image, ...c }) => c), refs: list });
+                return { text, blob: await gptGenerate({ fetch: this.imageFetch, settings: draw.gpt, key: this.gptKey, prompt: text, size: `${p.width}x${p.height}`, refs: list, signal }) };
+            };
+            let made, sent = refs.filter(r => r?.image).slice(0, GPT_MAX_REFS);
+            try { made = await paint(sent); }
+            catch (error) {
+                // A relay without /images/edits: the 角色參考圖 are left out (of this picture, and of the next ones while the
+                // page is open), not the picture. That answer drew nothing, so nothing is paid twice.
+                const missing = [404, 405, 501].includes(error?.status) || error?.status === 400 && /not (supported|implemented)|unsupported|invalid url|no route|不支援/i.test(error.message);
+                if (!roles || !sent.length || !missing) throw error;
+                (this.gptNoEdits ??= new Set()).add((draw.gpt.url || '') + '|' + draw.gpt.model);
+                sent = [];
+                made = await paint(sent);
+            }
+            return { blob: made.blob, seed: -1, params: { model: draw.gpt.model, width: p.width, height: p.height }, prompt: made.text, refs: sent.length, ...(roles ? { faces: sent.map(r => r.label).filter(Boolean), dropped: !sent.length } : {}) };
         }
-        const c = draw.comfy, seed = p.seed >= 0 ? p.seed : Math.floor(Math.random() * 4294967295);
+        const c = comfy || draw.comfy, seed = p.seed >= 0 ? p.seed : Math.floor(Math.random() * 4294967295);
         const text = comfyPrompt({ prompt, negative, characters });
-        const workflow = fillWorkflow(c.workflow, comfyValues(c, { prompt: text.prompt, negative: text.negative, width: p.width, height: p.height, seed }));
-        const blob = await comfyGenerate({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: c.url, workflow, signal });
+        const graph = keepOneOutput(switchNodesOff(activeLoraWorkflow(c.workflow || defaultWorkflow(c), c.disabledLoras), c.disabledNodes || []), c.output || '');
+        const workflow = fillWorkflow(graph, { ...comfyValues(c, { prompt: text.prompt, negative: text.negative, width: p.width, height: p.height, seed }), ...await this.comfyTavernValues(graph) });
+        const stopSteps = comfyProgress({ url: c.url, onStep: (value, max) => this.emit('draw', { steps: `${value}/${max} 步` }) });
+        let blob;
+        try { blob = await comfyGenerate({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: c.url, workflow, signal }); }
+        catch (error) { throw error.refused ? await this.comfyRefusal(error, workflow, c) : error; }
+        finally { stopSteps(); }
         return { blob, seed, params: { model: c.model || '工作流', width: p.width, height: p.height, steps: c.steps, scale: c.scale, sampler: c.sampler }, prompt: text.prompt };
     }
-    /** Generates one image and keeps it in the album. Requests wait in the NovelAI queue (see draw-queue.js).
+    /** How a picture was drawn, as the viewer's 參數 rows (kept with the album photo). */
+    pictureInfo(engine, { params = {}, seed, prompt }, { negative = '', characters = [] } = {}) {
+        return [
+            ['引擎', DRAW_ENGINE_NAMES[engine] || engine], ['模型', NAI_MODEL_NAMES[params.model] || params.model],
+            ['尺寸', params.width && params.height ? `${params.width} × ${params.height}` : ''], ['步數', params.steps], ['CFG', params.scale], ['Rescale', params.cfgRescale || ''], ['取樣器', params.sampler],
+            ...(params.effort === 'medium' ? [['努力程度', '中']] : []), ...(params.quality && params.quality !== 'none' ? [['質量標籤', qualityPresets(params.model).find(q => q.id === params.quality)?.name]] : []), ...(params.ucPreset && params.ucPreset !== 'none' ? [['負面預設', ucPresets(params.model).find(u => u.id === params.ucPreset)?.name]] : []),
+            ['種子', seed >= 0 ? seed : ''], ['畫於', new Date().toLocaleString('zh-CN', { hour12: false })],
+            ['提示詞', prompt], ['負面', negative], ['角色', (characters || []).map(c => c?.prompt).filter(Boolean).join(' | ')]
+        ].filter(([, v]) => v !== undefined && v !== null && String(v).trim());
+    }
+    /** Tags that begin with a word, as NovelAI's own prompt box suggests them; it answers for the model and mode in use. */
+    async naiSuggestTags(word, { signal } = {}) {
+        this.assertOpen();
+        if (!this.novelai.configured) return [];
+        this.novelai.relay = this.settings.draw.relay.url;
+        const p = this.settings.draw.params;
+        return this.novelai.suggestTags({ model: p.model, prompt: word, mode: p.mode, signal });
+    }
+    /** Generates one image. Unless temporary, it is kept in the album. Requests wait in the drawing queue.
      *  key identifies the job in the queue (the same key joins the job already waiting); label is shown in the line. */
-    generateImage({ prompt, negative = '', characters = [], params, allowPaid = false, name = '', key, label = '', engine = this.settings.draw.engine, beforeGenerate = null } = {}) {
+    generateImage({ prompt, negative = '', characters = [], params, allowPaid = false, name = '', key, label = '', valid = null, base = null, refs = [], roleRefs = [], preview = false, temporary = false, engine = this.settings.draw.engine, beforeGenerate = null } = {}, preparePhoto) {
         this.assertOpen();
         if (!String(prompt || '').trim()) return Promise.reject(Error('請先寫提示詞'));
         if (!DRAW_ENGINES.includes(engine)) return Promise.reject(Error('繪圖引擎無效'));
         if (!this.drawReady(engine)) return Promise.reject(Error(this.drawMissing(engine)));
-        const quote = this.drawQuote(params, engine);
+        // 底圖 (圖生圖 / 區域性重繪) and 角色參考 are NovelAI's: the drawing app sends them only when NovelAI draws.
+        const extra = engine === 'nai' ? { base: !!base?.image, mask: !!(base?.image && base?.mask), refs, ...(base?.image ? { size: { width: base.width, height: base.height } } : {}) } : {};
+        // GPT's 參考圖 (up to 16, known by their order): the pictures and what the user wrote each one is.
+        const gptRefs = engine === 'gpt' ? (refs || []).filter(r => typeof r?.image === 'string' && r.image).slice(0, GPT_MAX_REFS).map(r => ({ image: r.image, type: /^image\/(png|jpeg|webp)$/.test(r.type) ? r.type : 'image/png', label: String(r.label || '').slice(0, 80) })) : [];
+        const quote = this.drawQuote(params, {...extra, engine});
         if (engine !== 'nai') {
             if (quote.free === false && !allowPaid) return Promise.reject(Object.assign(Error('GPT 生圖每張都要花錢，需要確認後再生成'), { code: 'PAID' }));
+            // A queued ComfyUI picture keeps the scheme it was asked with, whatever is changed while it waits.
+            const c = this.settings.draw.comfy;
+            const comfy = engine === 'comfy' ? clone(Object.fromEntries(['url', 'workflow', 'disabledLoras', 'disabledNodes', 'output', ...COMFY_PARAM_KEYS].map(k => [k, c[k]]))) : undefined;
+            // 角色參考圖 (pictureInputs: the people in it who have one) go to GPT when nothing was given by hand.
+            const picture = {prompt, negative, characters: clone(characters), quote, comfy, refs: gptRefs, roleRefs: engine === 'gpt' && !gptRefs.length && Array.isArray(roleRefs) ? clone(roleRefs) : []};
             const job = this.drawQueue.add({ key, engine, label: label || String(prompt).slice(0, 40), task: async signal => {
                 this.assertOpen();
+                if (valid && !valid()) throw Object.assign(Error('正文配圖已取消'), {cancelled:true});
                 if (typeof beforeGenerate === 'function') await beforeGenerate();
                 this.emit('draw', { phase: 'generating' });
-                const made = await this.drawWithEngine(engine, { prompt, negative, characters, quote, signal });
+                const own = picture.roleRefs.length ? await this.roleReferences(picture.roleRefs, picture.characters) : null;
+                if (valid && !valid()) throw Object.assign(Error('正文配圖已取消'), {cancelled:true});
+                const made = await this.drawWithEngine(engine, { ...picture, ...(own ? { refs: own.refs, characters: own.characters, roles: true } : {}), signal });
+                this.assertOpen();
+                if (preparePhoto) made.blob = await preparePhoto(made.blob);
                 this.assertOpen();
                 const ext = made.blob.type === 'image/jpeg' ? 'jpg' : made.blob.type === 'image/webp' ? 'webp' : 'png';
-                const photo = await this.library.addPhoto({ name: (name || DRAW_ENGINE_NAMES[engine]) + '-' + (made.seed >= 0 ? made.seed : Date.now()) + '.' + ext, blob: made.blob });
-                this.emit('library', { collection: 'photos' });
+                const info = this.pictureInfo(engine, made, picture);
+                if (made.dropped) info.push(['參考圖', '沒帶：中轉不支援改圖介面（/images/edits）']);
+                else if (made.refs) info.push(['參考圖', made.faces?.length ? made.faces.join('、') : `${made.refs} 張`]);
+                const photo = temporary ? null : await this.library.addPhoto({ name: (name || DRAW_ENGINE_NAMES[engine]) + '-' + (made.seed >= 0 ? made.seed : Date.now()) + '.' + ext, blob: made.blob, info });
+                this.ledger.image(engine);
+                if (photo) {
+                    this.thumbSoon(photo.id);
+                    this.emit('library', { collection: 'photos' });
+                }
                 this.emit('draw', { phase: 'done' });
-                return { photoId: photo.id, seed: made.seed, params: made.params, prompt: made.prompt, engine, blob: made.blob };
+                return { photoId: photo?.id || '', seed: made.seed, params: made.params, prompt: made.prompt, engine, blob: made.blob, info };
             } });
             job.catch(error => { this.emit('draw', { phase: error.cancelled ? 'cancelled' : 'error', message: error.message }); });
             return job;
         }
         if (quote.free === false && !allowPaid) return Promise.reject(Object.assign(Error('這張圖會扣 Anlas，需要確認後再生成'), { code: 'PAID' }));
-        const request = buildImageRequest({ prompt, negative, characters, params: quote.params });
+        let request;
+        try { request = buildImageRequest({ prompt, negative, characters, params: quote.params, base: extra.base ? clone(base) : null, refs: extra.refs ? clone(refs) : [], chunks: this.settings.draw.chunks || [] }); }
+        catch (error) { return Promise.reject(error); }
+        // 邊畫邊看: the drawing app asks for it, when it is switched on; a picture from the story just comes when it is done.
+        const stream = preview && this.settings.draw.stream;
         const job = this.drawQueue.add({ key, engine, label: label || String(prompt).slice(0, 40), task: async signal => {
             this.assertOpen();
+            if (valid && !valid()) throw Object.assign(Error('正文配圖已取消'), {cancelled:true});
             if (typeof beforeGenerate === 'function') await beforeGenerate();
             this.emit('draw', { phase: 'generating' });
-            if (quote.vibes.used.length) Object.assign(request.body.parameters, vibeParameters(await this.vibeEncodings(quote.vibes.used, request.params.model, signal)));
+            // References and 區域性重繪 go without vibes, as in NovelAI's own app.
+            if (quote.vibes.used.length && !request.refs && request.body.action !== 'infill') Object.assign(request.body.parameters, await this.vibeFields(quote.vibes.used, request.params.model, signal));
             this.novelai.relay = this.settings.draw.relay.url;
-            const blob = await this.novelai.generate(request.body, signal);
+            const send = () => {
+                if (valid && !valid()) throw Object.assign(Error('正文配圖已取消'), {cancelled:true});
+                return stream ? this.novelai.generateStream(request.body, signal, frame => this.emit('draw', { steps: frame.steps > 1 ? `${Math.min(frame.step + 1, frame.steps)}/${frame.steps} 步` : '', preview: frame.image })) : this.novelai.generate(request.body, signal);
+            };
+            let blob;
+            try { blob = await send(); }
+            catch (error) {
+                // 透明背景's flags are not in NovelAI's public documents: refused, the picture is asked for once more without them.
+                const p = request.body.parameters;
+                if (!p.straight_alpha || !(valid ? [400, 422] : [400, 422, 500]).includes(error?.status)) throw error;
+                delete p.straight_alpha; delete p.tag_hint_transparent_background;
+                blob = await send();
+            }
             this.assertOpen();
-            const photo = await this.library.addPhoto({ name: (name || 'NovelAI') + '-' + request.seed + '.png', blob });
-            this.emit('library', { collection: 'photos' });
+            if (preparePhoto) blob = await preparePhoto(blob);
+            this.assertOpen();
+            const info = this.pictureInfo('nai', { params: request.params, seed: request.seed, prompt: request.body.input }, request.actual);
+            if (request.body.action !== 'generate') info.push(['方式', request.body.action === 'infill' ? `區域性重繪 · 強度 ${request.body.parameters.strength}` : `圖生圖 · 強度 ${request.body.parameters.strength} · 噪聲 ${request.body.parameters.noise}`]);
+            if (request.refs) info.push([referenceTitle(request.params.model), activeReferences(request.params, refs, extra.mask).map(r => r.label).filter(Boolean).join('、') || `${request.refs} 張`]);
+            const photo = temporary ? null : await this.library.addPhoto({ name: (name || 'NovelAI') + '-' + request.seed + (blob.type === 'image/webp' ? '.webp' : blob.type === 'image/jpeg' ? '.jpg' : '.png'), blob, info });
+            this.ledger.image('nai');
+            if (quote.free === false) this.spentAnlas();
+            if (photo) {
+                this.thumbSoon(photo.id);
+                this.emit('library', { collection: 'photos' });
+            }
             this.emit('draw', { phase: 'done' });
             // Paid images change the Anlas balance and V5 images use up the allowance: read the subscription again next time.
             if (this.subscription && (quote.free === false || isV5(request.params.model))) this.subscription.checkedAt = 0;
-            return { photoId: photo.id, seed: request.seed, params: request.params, prompt: request.body.input, engine: 'nai', blob };
+            return { photoId: photo?.id || '', seed: request.seed, params: request.params, prompt: request.body.input, actual: request.actual, engine: 'nai', blob, info };
+        } });
+        job.catch(error => { this.emit('draw', { phase: error.cancelled ? 'cancelled' : 'error', message: error.message }); });
+        return job;
+    }
+    /**
+     * NovelAI's tools on a picture (base64 PNG of width×height): 導演工具 (tool: a DIRECTOR_TOOLS key, with prompt, mood,
+     * defry for 上色 / 換表情) or tool 'upscale' (放大 by upscaleBy). Waits in the NovelAI queue like a drawing; the result
+     * goes into the album, and what 去背景 gives besides (it answers with several versions) as `more`. They cost Anlas,
+     * so the drawing app asks first.
+     */
+    naiTool({ tool, image, width, height, prompt = '', mood = 'neutral', defry = 0, name = 'NovelAI' } = {}) {
+        this.assertOpen();
+        if (!this.novelai.configured) return Promise.reject(Error('還沒有填寫 NovelAI 金鑰'));
+        if (!image || !(width > 0) || !(height > 0)) return Promise.reject(Error('沒有圖片'));
+        const scale = tool === 'upscale' ? upscaleBy(width, height) : 0;
+        if (tool === 'upscale' && !scale) return Promise.reject(Error(`這張圖已經很大了，放大後會超過 ${UPSCALE_MAX} 畫素`));
+        const body = tool === 'upscale' ? upscaleBody(image) : augmentBody({ tool, image, width, height, prompt, mood, defry });
+        const label = tool === 'upscale' ? `放大 ×${scale}` : DIRECTOR_TOOLS[tool];
+        const job = this.drawQueue.add({ key: `nai-tool:${tool}:${Date.now()}`, label: '繪圖 App · ' + label, task: async signal => {
+            this.assertOpen();
+            this.emit('draw', { phase: 'generating' });
+            this.novelai.relay = this.settings.draw.relay.url;
+            const blobs = tool === 'upscale' ? [await this.novelai.upscale(body, signal)] : await this.novelai.augment(body, signal);
+            this.assertOpen();
+            const info = [['引擎', 'NovelAI'], ['工具', label], ['原圖', `${width} × ${height}`], ...(body.prompt ? [['說明', body.prompt.replace(';;', ' · ')]] : []), ['畫於', new Date().toLocaleString('zh-CN', { hour12: false })]];
+            const results = [];
+            for (const [i, blob] of blobs.entries()) {
+                const named = blobs.length > 1 ? `${label} ${i + 1}` : label;
+                const photo = await this.library.addPhoto({ name: `${name}-${named}-${Date.now()}.png`, blob, info: blobs.length > 1 ? info.map(([k, v]) => k === '工具' ? [k, named] : [k, v]) : info });
+                this.thumbSoon(photo.id);
+                results.push({ photoId: photo.id, seed: -1, params: { width: width * (scale || 1), height: height * (scale || 1) }, prompt: named, engine: 'nai', tool });
+            }
+            this.emit('library', { collection: 'photos' });
+            this.emit('draw', { phase: 'done' });
+            this.ledger.image('nai', blobs.length);
+            this.spentAnlas();
+            if (this.subscription) this.subscription.checkedAt = 0;
+            return { ...results[0], more: results.slice(1) };
         } });
         job.catch(error => { this.emit('draw', { phase: error.cancelled ? 'cancelled' : 'error', message: error.message }); });
         return job;
     }
     // ---------- Chat ----------
-    /** The voice tag format used for voice messages: the active voice preset's format. */
-    voiceFormat() { return (this.settings.presets.find(p => p.id === this.settings.activePreset) || this.settings.presets[0]).format || DEFAULT_FORMAT; }
+    // Voice messages and calls on the phone are read by the plugin and shown as bubbles, never as text: they keep the built-in
+    // format, whatever the 配音預設 asks of the story (a format made for a beautified card has no place in a chat bubble).
+    voiceFormat() { return builtinVoiceFormat(DEFAULT_FORMAT,this.settings.general.shortTags); }
     saveChatPreset(value) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('聊天預設格式無效');
         const next = this.getState(), preset = validateChatPreset(normalizeChatPreset({ ...clone(value), id: value.id || crypto.randomUUID() }));
@@ -1112,7 +2073,9 @@ export class PhoneBackend {
         return this.save(next).chat;
     }
     saveContact(value) {
-        const next = this.getState(), draft = clone(value || {});
+        // With 分區 on a card has its own people: a name taken in another card is free here.
+        const next = this.getState(), here = this.here(), nearby = here ? next.routes.filter(r => !r.cards?.length || roleInSpace(r, here) || (here.members || []).includes(r.name)) : next.routes;
+        const draft = clone(value || {});
         // An explicit re-add is allowed to restore a voice role. Automatic
         // narrative imports are filtered before they reach this method.
         const name = String(draft.name || '').trim();
@@ -1121,11 +2084,11 @@ export class PhoneBackend {
             this.save(next); this.emit('chat', {contacts: true});
             return clone(this.contacts().find(contact => contact.name === name) || {name, source: 'role'});
         }
-        const contact = validateContact(normalizeContact(draft), next.routes);
-        if (next.chat.contacts.some(c => c.name === contact.name && c.id !== contact.id)) throw Error('已經有同名的聯絡人');
+        const contact = validateContact(normalizeContact(draft), nearby);
+        if (next.chat.contacts.some(c => c.name === contact.name && c.id !== contact.id && inSpace(c, here))) throw Error('已經有同名的聯絡人');
         const index = next.chat.contacts.findIndex(c => c.id === contact.id);
         if (index < 0 && next.chat.contacts.length >= 200) throw Error('聯絡人已達 200 人，請先整理聯絡人。');
-        if (index < 0 && this.spaceKey()) contact.space = this.spaceKey();
+        if (index < 0 && this.cardKey()) Object.assign(contact, this.spaceTag());
         if (index >= 0 && next.chat.contacts[index].space) contact.space = next.chat.contacts[index].space;
         if (index < 0) next.chat.contacts.push(contact); else next.chat.contacts[index] = contact;
         next.chat.deletedContacts = (next.chat.deletedContacts || []).filter(row => row.name !== contact.name);
@@ -1143,9 +2106,89 @@ export class PhoneBackend {
             next.chat.profile = normalizeProfile({ ...next.chat.profile, ...patch.profile });
         }
         if (Array.isArray(patch?.starred)) next.chat.starred = patch.starred;
-        if (patch?.partition !== undefined) { if (!['none', 'card'].includes(patch.partition)) throw Error('分割槽方式無效'); next.chat.partition = patch.partition; }
+        if (patch?.pace !== undefined) next.chat.pace = patch.pace !== false;
+        // 0.9.47: 常用回應, and how 網名 look on 論壇 (a picture of one's own goes in avatars as 'net:' + 網名).
+        if (Array.isArray(patch?.quickReactions)) next.chat.quickReactions = normalizeQuickReactions(patch.quickReactions);
+        if (patch?.netFace !== undefined) { if (!['initial', 'own', 'role'].includes(patch.netFace)) throw Error('網名頭像的樣子無效'); next.chat.netFace = patch.netFace; }
+        // 主動發訊息: {on, every, dailyMax}.
+        if (patch?.proactive && typeof patch.proactive === 'object') next.chat.proactive = normalizeProactive({ ...next.chat.proactive, ...patch.proactive });
+        if (Array.isArray(patch?.stickers)) next.chat.stickers = normalizeStickers(patch.stickers);
+        if (patch?.partition !== undefined) { if (!['none', 'card', 'chat'].includes(patch.partition)) throw Error('分區方式無效'); next.chat.partition = patch.partition; queueMicrotask(() => this.emit('partition', {})); }
+        // remarks (備註) and netNames (網名): {name: other name | '' | null}; empty takes it away.
+        for (const key of ['remarks', 'netNames']) if (patch?.[key] && typeof patch[key] === 'object') {
+            const merged = { ...next.chat[key] };
+            for (const [name, other] of Object.entries(patch[key])) { if (other) merged[name] = other; else delete merged[name]; }
+            next.chat[key] = normalizeNames(merged, key === 'remarks' ? 20 : 30);
+        }
+        // bubbleOf: {person: set id | null} — whose 自定義氣泡 is whose (null: as the user's).
+        if (patch?.bubbleOf && typeof patch.bubbleOf === 'object') {
+            const merged = { ...next.chat.bubbleOf };
+            for (const [who, id] of Object.entries(patch.bubbleOf)) { if (id && next.chat.bubbleSets.some(s => s.id === id)) merged[who] = id; else delete merged[who]; }
+            next.chat.bubbleOf = normalizeBubbleOf(merged);
+        }
+        // bgOf: {person's own key: background | 'photo:<id>' | null} — 每個人的聊天背景 (a shop one only once bought).
+        if (patch?.bgOf && typeof patch.bgOf === 'object') {
+            const merged = { ...next.chat.bgOf };
+            for (const [who, bg] of Object.entries(patch.bgOf)) {
+                if (!bg) { delete merged[who]; continue; }
+                if (premiumOf('background', bg) && !next.chat.wallet.owned.includes(decorKey('background', bg))) throw Error('這件裝扮還沒買：先在商城裡買下');
+                merged[who] = bg;
+            }
+            next.chat.bgOf = normalizeBgOf(merged);
+        }
+        // roleStickers: {role's own key: [{name, photoId}] | null} — 角色專屬表情包.
+        if (patch?.roleStickers && typeof patch.roleStickers === 'object') {
+            const merged = { ...next.chat.roleStickers };
+            for (const [who, list] of Object.entries(patch.roleStickers)) { if (Array.isArray(list) && list.length) merged[who] = list; else delete merged[who]; }
+            next.chat.roleStickers = normalizeRoleStickers(merged);
+        }
+        // statusOf (0.9.35, 狀態和簽名): {person's own key: {status, text} | {signature} | null} — what they set (with when),
+        // merged into what they had; null takes it all away.
+        if (patch?.statusOf && typeof patch.statusOf === 'object') {
+            const merged = { ...next.chat.statusOf }, now = Date.now();
+            for (const [who, s] of Object.entries(patch.statusOf)) {
+                if (!s) { delete merged[who]; continue; }
+                const had = merged[who] || {};
+                merged[who] = { ...had, ...('status' in s ? { status: s.status, text: s.text || '', at: now } : {}), ...('signature' in s ? { signature: s.signature, signAt: now } : {}) };
+            }
+            next.chat.statusOf = normalizeStatusOf(merged);
+        }
+        // 0.9.36: autoReply (自動回覆); patOf — 拍一拍字尾 {person's own key: words | '' | null}; pets — the whole of them.
+        if (patch?.autoReply !== undefined) next.chat.autoReply = patch.autoReply === true;
+        if (patch?.webSearch !== undefined) next.chat.webSearch = normalizeWebSearch(typeof patch.webSearch === 'boolean' ? patch.webSearch : { ...normalizeWebSearch(next.chat.webSearch), ...patch.webSearch });
+        if (patch?.patOf && typeof patch.patOf === 'object') {
+            const merged = { ...next.chat.patOf };
+            for (const [who, words] of Object.entries(patch.patOf)) { if (words) merged[who] = words; else delete merged[who]; }
+            next.chat.patOf = normalizeNames(merged, 20);
+        }
+        if (patch?.pets && typeof patch.pets === 'object') next.chat.pets = normalizePets(patch.pets);
+        // peeked (0.9.35, 查手機 × 聊天): {person's own key: {at, what} | null}.
+        if (patch?.peeked && typeof patch.peeked === 'object') {
+            const merged = { ...next.chat.peeked };
+            for (const [who, v] of Object.entries(patch.peeked)) { if (v) merged[who] = v; else delete merged[who]; }
+            next.chat.peeked = normalizePeeked(merged);
+        }
         // avatars: {name: choice | null}; null goes back to the tavern's avatar (or the first letter).
         if (patch?.avatars && typeof patch.avatars === 'object') { const merged = { ...next.chat.avatars }; for (const [name, a] of Object.entries(patch.avatars)) { if (a) merged[name] = a; else delete merged[name]; } next.chat.avatars = normalizeAvatars(merged); }
+        return this.save(next).chat;
+    }
+    /** 自定義氣泡: a set new or changed (by its id); answers it as kept. */
+    saveBubbleSet(set) {
+        if (!set || typeof set !== 'object') throw Error('氣泡格式無效');
+        const next = this.getState(), list = next.chat.bubbleSets, at = list.findIndex(s => s.id === set.id);
+        if (at < 0 && list.length >= BUBBLE_LIMITS.sets) throw Error(`最多存 ${BUBBLE_LIMITS.sets} 套氣泡`);
+        const kept = normalizeBubbleSet({ ...(at >= 0 ? list[at] : {}), ...set, ...(at >= 0 ? {} : { id: set.id }) });
+        next.chat.bubbleSets = normalizeBubbleSets(at >= 0 ? list.map((s, i) => i === at ? kept : s) : [...list, kept]);
+        if (next.chat.bubbleSets.length !== list.length + (at < 0 ? 1 : 0)) throw Error('氣泡太多太長了：刪掉幾套再存');
+        if (!next.chat.bubbleSets.some(s => s.id === kept.id)) throw Error('氣泡太多太長了：刪掉幾套再存');
+        return clone(this.save(next).chat.bubbleSets.find(s => s.id === kept.id));
+    }
+    /** A set taken away: whoever wore it goes back to the default (the user) or to the user's (a person). */
+    deleteBubbleSet(id) {
+        const next = this.getState();
+        next.chat.bubbleSets = next.chat.bubbleSets.filter(s => s.id !== id);
+        next.chat.bubbleOf = Object.fromEntries(Object.entries(next.chat.bubbleOf).filter(([, v]) => v !== id));
+        if (next.chat.profile.bubble === 'custom:' + id) next.chat.profile = normalizeProfile({ ...next.chat.profile, bubble: 'default' });
         return this.save(next).chat;
     }
     deleteContact(idOrName) {
@@ -1167,26 +2210,923 @@ export class PhoneBackend {
         this.emit('chat', {contacts: true, restoredContact: name});
         return result;
     }
+    /** A role from the 角色 App joins this card's contacts (the card's story has not met them yet). */
+    addRoleContact(name) {
+        const route = findRoute(this.seen.routes, name);
+        if (!route) throw Error('角色 App 裡沒有這個角色');
+        if (this.spaceKey()) this.tagRoles([name], this.spaceKey());
+        return clone(this.contacts());
+    }
     previewChatPrompt(preset) {
         const p = validateChatPreset(normalizeChatPreset(clone(preset || activeChatPreset(this.settings.chat))));
-        const contact = chatContacts(this.settings)[0] || { name: '联系人', persona: '', voice: false };
-        const thread = { type: 'dm', name: contact.name, members: [contact.name], messages: [{ from: 'me', kind: 'text', text: '（这里是手机里的聊天记录）' }] };
-        const member = { ...contact, card: contact.persona ? '' : '（酒馆角色卡里的设定）' }, story = [{ name: '（最近的剧情）', text: '……' }], text = request => request.map(m => `【${m.role}】\n${m.content}`).join('\n\n');
-        const other = { name: '另一位联系人', persona: '', card: '（酒馆角色卡里的设定）', voice: false };
+        const contact = chatContacts(this.seen)[0] || { name: '聯絡人', persona: '', voice: false };
+        const thread = { type: 'dm', name: contact.name, members: [contact.name], messages: [{ from: 'me', kind: 'text', text: '（這裡是手機裡的聊天記錄）' }] };
+        const member = { ...contact, card: contact.persona ? '' : '（酒館角色卡里的設定）' }, story = [{ name: '（最近的劇情）', text: '……' }], text = request => request.map(m => `【${m.role}】\n${m.content}`).join('\n\n');
+        const other = { name: '另一位聯絡人', persona: '', card: '（酒館角色卡里的設定）', voice: false };
         const group = { type: 'group', name: '群聊', members: [contact.name, other.name], messages: thread.messages };
-        const lore = p.lore !== false ? '（这里是触发的世界书条目：常驻的，以及名字、最近的正文和聊天里命中关键词的）' : '';
-        return ['━━ 私聊 ━━', text(buildChatRequest({ preset: p, thread, members: [member], story, user: '{{user}}', voiceFormat: this.voiceFormat(), lore })),
-            '━━ 群聊 ━━', text(buildChatRequest({ preset: p, thread: group, members: [member, other], story, user: '{{user}}', voiceFormat: this.voiceFormat(), lore })),
-            '━━ 朋友圈（刷新时） ━━', text(buildMomentsRequest({ preset: p, people: [member, other], story, user: '{{user}}', images: this.settings.moments.images, lore })),
-            '━━ 电话（接通后第一句） ━━', text(buildCallRequest({ preset: p, mode: 'incoming', contact: { ...member, voice: false }, history: thread.messages, story, user: '{{user}}', lore })),
-            '━━ 论坛（刷新时） ━━', text(buildForumRequest({ preset: p, people: [member, other], story, user: '{{user}}', lore })),
-            '━━ 查手机 ━━', text(buildPeekRequest({ preset: p, person: member, story, user: '{{user}}', history: thread.messages, lore }))].join('\n\n');
+        const lore = p.lore !== false ? '（這裡是觸發的世界書條目：常駐的，以及名字、最近的正文和聊天裡命中關鍵詞的）' : '';
+        return ['━━ 私聊 ━━', text(buildChatRequest({prompts: this.settings.promptRules,  preset: p, thread, members: [member], story, user: '{{user}}', voiceFormat: this.voiceFormat(), lore })),
+            '━━ 群聊 ━━', text(buildChatRequest({prompts: this.settings.promptRules,  preset: p, thread: group, members: [member, other], story, user: '{{user}}', voiceFormat: this.voiceFormat(), lore })),
+            '━━ 朋友圈（重新整理時） ━━', text(buildMomentsRequest({prompts: this.settings.promptRules,  preset: p, people: [member, other], story, user: '{{user}}', images: this.settings.moments.images, lore })),
+            '━━ 電話（接通後第一句） ━━', text(buildCallRequest({prompts: this.settings.promptRules,  preset: p, mode: 'incoming', contact: { ...member, voice: false }, history: thread.messages, story, user: '{{user}}', lore })),
+            '━━ 論壇（重新整理時） ━━', text(buildForumRequest({prompts: this.settings.promptRules,  preset: p, people: [member, other], story, user: '{{user}}', lore })),
+            '━━ 查手機 ━━', text(buildPeekRequest({prompts: this.settings.promptRules,  preset: p, person: member, story, user: '{{user}}', history: thread.messages, lore }))].join('\n\n');
     }
-    /** 来电 options: {auto, every, dailyMax, ring}. */
+    /** 來電 options: {auto, every, dailyMax, ring}. */
     saveCalls(patch) {
-        const next = this.getState(), allowed = ['auto', 'every', 'dailyMax', 'ring'];
+        const next = this.getState(), allowed = ['auto', 'every', 'dailyMax', 'ring', 'effect'];
         next.calls = normalizeCalls({ ...next.calls, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
         return this.save(next).calls;
+    }
+    // ---------- 音效 ----------
+    /** {enabled, ambienceVolume, sfxVolume, vary, tapOnly, generate, versions}. */
+    // ---------- 音樂 ----------
+    /** Music options: {bgm, rule, volume, duck, share, sources}. Sources are checked before they are kept. */
+    saveMusic(patch) {
+        const next = this.getState(), allowed = ['bgm', 'rule', 'volume', 'duck', 'share', 'sources', 'mode', 'taste', 'writing', 'sing'];
+        const merged = { ...next.music, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) };
+        if (patch?.sing) merged.sing = { ...next.music.sing, ...patch.sing };
+        if (Array.isArray(patch?.sources)) { if (patch.sources.length > MUSIC_LIMITS.sources) throw Error(`最多 ${MUSIC_LIMITS.sources} 個音源`); merged.sources = patch.sources.map((s, i) => validateSource(normalizeSource(s, i))); }
+        next.music = normalizeMusic(merged);
+        const saved = this.save(next).music;
+        this.emit('music', { settings: true });
+        return saved;
+    }
+    /** A web address read from the page, else (it does not allow pages to read it) through the tavern's own proxy. */
+    async musicFetch(url, as = 'json') {
+        const failure = async (response, raw) => {
+            let detail = '';
+            if (as === 'go-json') {
+                try { detail = goErrorDetail(JSON.parse(raw ?? await response.text())); } catch { /* may be an HTML error page */ }
+            }
+            return Object.assign(Error([`HTTP ${response.status}`, detail].filter(Boolean).join(' · ')), { status: response.status });
+        };
+        const read = async response => {
+            if (!response.ok) throw await failure(response);
+            // Asked for a link and given the song itself: no need to download it here.
+            if (as === 'link' && isAudio(response.headers?.get?.('content-type'))) { response.body?.cancel?.().catch?.(() => {}); return AUDIO; }
+            const raw = await response.text();
+            if (as === 'text') return raw;
+            if (as === 'link' && /^https?:\/\/\S+$/i.test(raw.trim())) return raw.trim();
+            try { return JSON.parse(raw); } catch { throw Error('音源返回的不是有效 JSON 或歌曲連結，請檢查音源地址'); }
+        };
+        // A server plugin on the tavern itself: with the tavern's login and checks; there is no proxy to try then.
+        if (onTavern(url)) {
+            let response;
+            try { response = await this.musicTransport(url, { credentials: 'same-origin', headers: this.tavernHeaders() }); } catch { throw Error('連不上酒館裡的這個地址'); }
+            if (response.status === 404) throw Error('酒館裡沒有這個地址：服務端外掛裝好了嗎？（config.yaml 裡 enableServerPlugins 要是 true，裝完要完全重啟酒館）');
+            return read(response).catch(error => { throw Error(`酒館裡的音源回答 ${error.message}`); });
+        }
+        let direct;
+        try { direct = await this.musicTransport(url, { credentials: 'omit' }); }
+        catch {
+            const proxied = await this.musicTransport('/proxy/' + encodeURIComponent(url), { credentials: 'same-origin' }).catch(() => null);
+            if (!proxied) throw Error('連不上這個音源：網址不對，或者它不讓網頁直接讀取，酒館代理也連不上');
+            if (noTavernProxy(await proxied.clone().text().catch(() => ''))) throw Error('連不上這個音源：它不讓網頁直接讀取，這個酒館沒有轉發功能（TauriTavern 這類 App 酒館現在沒有）');
+            if (!proxied.ok) {
+                const said = await proxied.text().catch(() => '');
+                if (/CORS proxy is disabled/i.test(said)) throw Error('這個音源不讓網頁直接讀取：可以在酒館的 config.yaml 裡把 enableCorsProxy 改成 true 再重啟酒館');
+                if (as === 'go-json') throw await failure(proxied, said);
+                throw Error(`音源回答 HTTP ${proxied.status}`);
+            }
+            return read(proxied);
+        }
+        return read(direct);
+    }
+    musicSource(id) {
+        // A draft can be tried without changing saved sources or notifying other views.
+        if (id && typeof id === 'object') return validateSource(normalizeSource(clone(id)));
+        const s = this.settings.music.sources.find(x => x.id === id);
+        if (!s) throw Error('這個音源已經不在了');
+        return clone(s);
+    }
+    /**
+     * Searches the enabled sources (or one) for songs ({songs: [{source, sourceName, id, title, artist}]}) or, with
+     * kind 'album' / 'artist', albums or artists ({groups: [{source, sourceName, kind, id, name, artist, count}]}) — on
+     * the sources that say how. page 0, 1, …: more is true when a source gave a full page. seen: 'source|id' of what
+     * was found already. An address with no {{offset}} / {{page}} in it may still give pages: after its first page the
+     * usual ways of asking for one are tried in turn (as groupSongs does), and the first that gives results not had yet
+     * is kept for that source and that kind of search; none does: the source is named in unpaged.
+     */
+    async searchMusic(query, sourceId = '', { kind = 'song', page = 0, seen } = {}) {
+        this.assertOpen();
+        const words = String(query || '').trim().slice(0, 100);
+        if (!words) throw Error(kind === 'album' ? '寫一下專輯名' : kind === 'artist' ? '寫一下歌手名' : '寫一下想聽的歌');
+        const all = sourceId && typeof sourceId === 'object' ? [this.musicSource(sourceId)] : clone(this.settings.music.sources.filter(s => sourceId ? s.id === sourceId : s.enabled));
+        if (!all.length) throw Error('還沒有能用的音源：先在「音樂 → 設定 → 音源」裡新增一個');
+        const key = GROUP_KINDS[kind] ? kind + 'Search' : 'search', sources = all.filter(s => isGoMusic(s) ? kind !== 'artist' && !!s.base : s[key]);
+        if (!sources.length) throw Error(`音源都不能搜${GROUP_KINDS[kind]}：在音源設定的「搜專輯、歌手和歌單」裡填地址（自己搭的網易雲後端會自動填好）`);
+        const songs = [], groups = [], errors = [], unpaged = [], at = { query: words, offset: page * 30, page: page + 1, limit: 30 };
+        const had = new Set((Array.isArray(seen) ? seen : []).map(String));
+        let more = false;
+        await Promise.all(sources.map(async s => {
+            try {
+                // Go Music: one answer from all its platforms, taken in turns so the first ones are not all from one.
+                if (isGoMusic(s)) {
+                    if (page > 0) return;
+                    const data = goData(await this.musicFetch(goUrl(s.base, 'music/search', { q: words, type: kind, sources: s.platforms }), 'go-json'));
+                    if (key === 'search') {
+                        const byPlatform = new Map();
+                        for (const song of goSongs(s, goSearchList(data, 'songs'))) byPlatform.set(song.platform, [...(byPlatform.get(song.platform) || []), song]);
+                        const lanes = [...byPlatform.values()];
+                        for (let i = 0; lanes.some(l => l.length > i) && songs.length < 150; i++) for (const lane of lanes) if (lane[i]) songs.push(lane[i]);
+                    }
+                    else groups.push(...goGroups(s, goSearchList(data, kind === 'album' ? 'albums' : 'playlists'), kind));
+                    return;
+                }
+                const read = json => (key === 'search' ? readSearch(s, json) : readGroups(s, json, kind)).map(x => ({ ...x, sourceName: s.name }));
+                let found = null;
+                if (paged(s[key]) || page === 0) found = read(await this.musicFetch(fillSource(s[key], at)));
+                else {
+                    const wayKey = s.id + '|' + key + '|' + s[key], known = (this.pageWays ||= new Map()).get(wayKey);
+                    for (const way of known ? [known] : PAGE_WAYS) {
+                        const got = await this.musicFetch(fillSource(withPages(s[key], way), at)).then(read).catch(() => null);
+                        const fresh = (got || []).filter(x => !had.has(x.source + '|' + x.id));
+                        if (fresh.length) { this.pageWays.set(wayKey, way); found = fresh; break; }
+                    }
+                    if (!found && !known) unpaged.push(s.name);
+                    found ||= [];
+                }
+                (key === 'search' ? songs : groups).push(...found);
+                if (found.length >= 20) more = true;
+            }
+            catch (error) { errors.push({ source: s.name, message: error.message }); }
+        }));
+        return key === 'search' ? { songs, errors, more, unpaged } : { groups, errors, more, unpaged };
+    }
+    /**
+     * The songs of an album, an artist or a playlist a search found: {songs, more} — page 0, 1, … of `limit` songs (at
+     * most MUSIC_LIMITS.bulk, for sources whose address says how many); offset: where the page starts, when the pages
+     * before were of another size; seen: the ids had already (for an address that does not say how its pages go).
+     *
+     * An address with no {{offset}} / {{page}} in it may still give pages: after its first page the usual ways of
+     * asking for one are tried in turn, and the first that gives songs not had yet is kept for that source while the
+     * tavern page is open (for that address: an address changed is tried again). None does: {songs: [], more: false,
+     * unpaged: true} — the first page is all there is.
+     */
+    async groupSongs(sourceId, kind, id, page = 0, { limit = 50, offset, seen } = {}) {
+        this.assertOpen();
+        const s = this.musicSource(sourceId);
+        if (isGoMusic(s)) {
+            const g = readGoId(id);
+            if (!g || !['album', 'playlist'].includes(kind)) throw Error(`這個音源不能取${GROUP_KINDS[kind] || '專輯'}裡的歌`);
+            if (page > 0) return { songs: [], more: false };
+            const data = goData(await this.musicFetch(goUrl(s.base, kind === 'album' ? 'album/detail' : 'playlist/detail', { source: g.platform, id: g.id }), 'go-json'));
+            return { songs: goSongs(s, (Array.isArray(data) ? data : []).map(x => ({ ...x, source: x?.source || g.platform })), GO_LIMITS.songs), more: false };
+        }
+        const template = GROUP_KINDS[kind] ? s[kind + 'Songs'] : '';
+        if (!template) throw Error(`這個音源不能取${GROUP_KINDS[kind] || '專輯'}裡的歌`);
+        const size = Math.max(1, Math.min(MUSIC_LIMITS.bulk, Math.floor(limit) || 50));
+        const get = async address => readSearch(s, await this.musicFetch(fillSource(address, { id, offset: offset ?? page * size, page: page + 1, limit: size })), s[kind + 'SongsPath'], size).map(x => ({ ...x, sourceName: s.name }));
+        if (paged(template) || page === 0) {
+            const songs = await get(template);
+            return { songs, more: songs.length >= Math.min(20, size) };
+        }
+        const had = new Set((Array.isArray(seen) ? seen : []).map(String)), key = sourceId + '|' + kind + '|' + template, known = (this.pageWays ||= new Map()).get(key);
+        for (const way of known ? [known] : PAGE_WAYS) {
+            const songs = await get(withPages(template, way)).catch(() => null), fresh = (songs || []).filter(x => !had.has(String(x.id)));
+            if (fresh.length) { this.pageWays.set(key, way); return { songs: fresh, more: songs.length >= Math.min(20, size) }; }
+        }
+        return { songs: [], more: false, unpaged: !known };
+    }
+    /** 正文點的歌: the songs the story picked, newest first, each once (the oldest go past MUSIC_LIMITS.heard). */
+    async listHeard() { this.assertOpen(); return this.music.list('heard'); }
+    /** Keeps a song the story picked (again: it moves to the top; once found on a source, where it was found). */
+    async heard(song) {
+        this.assertOpen();
+        const title = String(song?.title || '').trim().slice(0, 200);
+        if (!title) return null;
+        // (later than the last one even within the same millisecond, so the newest is always on top)
+        this.heardAt = Math.max(Date.now(), (this.heardAt || 0) + 1);
+        const row = { id: 'heard:' + songKey(song), kind: 'heard', at: this.heardAt, title, artist: String(song.artist || '').trim().slice(0, 200) };
+        const old = await this.music.get(row.id).catch(() => null);
+        if (song.source && song.songId) Object.assign(row, { source: String(song.source).slice(0, 60), songId: String(song.songId).slice(0, 2000) });
+        else if (old?.source && old.songId) Object.assign(row, { source: old.source, songId: old.songId });
+        // its lyrics, once they were fetched (keepLyric), stay with it
+        const lyric = song.lyric || old?.lyric;
+        if (lyric) row.lyric = String(lyric).slice(0, 60000);
+        await this.music.put([row], { keep: MUSIC_LIMITS.heard });
+        this.emit('music', { heard: true });
+        return row;
+    }
+    /** Lyrics fetched while a song played, kept with it: in 正文點的歌, and in the 歌單 where it is there without any. The
+     *  next time it plays they show at once, even when its source cannot be reached. song: the track ({rowId or id,
+     *  title, artist}); true when kept anywhere. */
+    async keepLyric(song, text) {
+        this.assertOpen();
+        const lyric = String(text || '').slice(0, 60000);
+        if (!lyric.trim() || !song?.title) return false;
+        const ids = [...new Set([song.rowId, song.id, 'heard:' + songKey(song)].filter(id => typeof id === 'string' && /^(?:heard|song):/.test(id)))];
+        let kept = false;
+        for (const id of ids) {
+            const row = await this.music.get(id).catch(() => null);
+            if (!row || row.lyric || !['heard', 'song'].includes(row.kind)) continue;
+            await this.music.change(id, r => { if (!r.lyric) r.lyric = lyric; }).catch(() => null);
+            kept = true;
+        }
+        return kept;
+    }
+    async forgetHeard(ids) { for (const id of ids) await this.music.remove(id); this.noteGone('music', ids); this.emit('music', { heard: true }); return true; }
+    async clearHeard() { await this.dropping('music', () => this.partRows('music'), () => this.music.clear('heard')); this.emit('music', { heard: true }); return true; }
+    /** A playable link for a song of a source. */
+    async musicLink(sourceId, songId, hint = {}) {
+        this.assertOpen();
+        const s = this.musicSource(sourceId);
+        if (isGoMusic(s)) return this.goMusicLink(s, songId, hint);
+        const address = fillSource(s.url, { id: songId, title: hint.title, artist: hint.artist });
+        // The address itself is the song: played as it is (the tavern's own address stays as it is, the page's origin).
+        const own = () => onTavern(address) ? address : playable(address, globalThis.location?.protocol);
+        if (s.direct) return own();
+        let answer = await this.musicFetch(address, 'link');
+        if (answer === AUDIO) return own();
+        let link = readLink(s, answer);
+        // No link from a NeteaseCloudMusicApi-style backend: asked once more as a Chinese IP (core/music.js asChina).
+        const again = !link && asChina(address);
+        if (again) { const second = await this.musicFetch(again, 'link').catch(() => null); if (second === AUDIO) return playable(again, globalThis.location?.protocol); if (second) { const found = readLink(s, second); if (found) { link = found; answer = second; } } }
+        if (!link) throw Error(`「${s.name}」沒有給出播放連結：${missingLink(s, answer)}`);
+        const out = playable(link, globalThis.location?.protocol);
+        // Only the 30-second preview: kept, so the player can say why the song stops (core/music.js trialOnly).
+        if (trialOnly(answer)) { this.trialLinks ??= new Set(); this.trialLinks.add(out); if (this.trialLinks.size > 50) this.trialLinks.delete(this.trialLinks.values().next().value); }
+        return out;
+    }
+    /** What to say when a link from musicLink plays (a Go Music song found on another platform), or ''. */
+    musicNote(link) { return this.musicNotes?.get(link) || ''; }
+    /** Whether a link from musicLink is only a 30-second preview (a 會員 song, the source not logged in). */
+    musicTrial(link) { return !!this.trialLinks?.has(link); }
+    async musicLyric(sourceId, songId, hint = {}) {
+        const s = this.musicSource(sourceId);
+        if (isGoMusic(s)) {
+            const song = readGoId(songId);
+            if (!song) return '';
+            try { const data = goData(await this.musicFetch(goUrl(s.base, 'music/lyric', { id: song.id, source: song.platform }))); return typeof data?.lyric === 'string' ? data.lyric.slice(0, 60000) : ''; } catch { return ''; }
+        }
+        if (!s.lyric) return '';
+        try { const value = pickPath(await this.musicFetch(fillSource(s.lyric, { id: songId, title: hint.title, artist: hint.artist })), s.lyricPath); return typeof value === 'string' ? value.slice(0, 60000) : ''; } catch { return ''; }
+    }
+    // ---------- Go Music (core/go-music.js) ----------
+    /** A Go Music source: saved (by id) or a draft being set up. */
+    goSource(id) {
+        const s = this.musicSource(id);
+        if (!isGoMusic(s)) throw Error('這不是 Go Music 音源');
+        return s;
+    }
+    /**
+     * Requests that send or answer with Cookies (the logins, 掃碼): straight to the backend, else through the tavern's
+     * own proxy, and never into the request log — the backend names Cookies by platform, so the log would not hide them.
+     */
+    async goPrivate(url, init = {}) {
+        let response = null;
+        try { response = await this.assetFetch(url, { ...init, credentials: 'omit' }); }
+        catch { response = await this.assetFetch('/proxy/' + encodeURIComponent(url), { ...init, credentials: 'same-origin', headers: {...this.tavernHeaders(), ...init.headers} }).catch(() => null); }
+        if (!response) throw Error('連不上 Go Music：地址不對，或者後端沒有開著');
+        let json = null;
+        try { json = await response.json(); } catch { /* not JSON */ }
+        if (!response.ok) throw Error(`Go Music 回答：${String(json?.msg || json?.error || 'HTTP ' + response.status).slice(0, 200)}`);
+        return json;
+    }
+    /** Which platforms the backend holds a login for: {qq: true, …} (the Cookies stay with the backend). */
+    async goMusicQrSources(sourceId) {
+        this.assertOpen();
+        const data = goData(await this.goPrivate(goUrl(this.goSource(sourceId).base, 'system/qr_login/sources')));
+        if (!Array.isArray(data)) throw Error('音源沒有返回掃碼方式');
+        return data.map(row => typeof row === 'string' ? row : row?.source).filter(key => typeof key === 'string');
+    }
+    async goMusicLogins(sourceId) {
+        this.assertOpen();
+        return goLogins(await this.goPrivate(goUrl(this.goSource(sourceId).base, 'system/cookies')));
+    }
+    /** A Cookie the user pasted, sent on to the backend (empty: logged out there); the phone keeps nothing of it. */
+    async goMusicSetCookie(sourceId, platform, cookie) {
+        this.assertOpen();
+        const s = this.goSource(sourceId);
+        if (!GO_LOGINS.some(l => l.id === platform)) throw Error('這個平臺不能登入');
+        const value = String(cookie ?? '').replace(/^\s*cookie\s*:\s*/i, '').trim().slice(0, 20000);
+        await this.goPrivate(goUrl(s.base, 'system/cookies'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [platform]: value }) });
+        this.emit('music', { logins: true });
+        return this.goMusicLogins(sourceId);
+    }
+    /** 掃碼登入 started: {key, url (to draw), image (the platform's own picture, when it gives one), expiresAt}. */
+    async goMusicQr(sourceId, way) {
+        this.assertOpen();
+        const s = this.goSource(sourceId);
+        const supported = way === 'soda' ? (await this.goMusicQrSources(sourceId).catch(() => [])).includes(way) : GO_LOGINS.some(l => l.qr.includes(way));
+        if (!supported) throw Error('這個平臺不能掃碼登入');
+        return goQrSession(goData(await this.goPrivate(goUrl(s.base, `system/qr_login/${way}`), { method: 'POST' })));
+    }
+    /** Where a 掃碼登入 is ({status, message}); on success the backend has kept the login itself. */
+    async goMusicQrCheck(sourceId, way, key) {
+        this.assertOpen();
+        const s = this.goSource(sourceId), state = goQrState(goData(await this.goPrivate(goUrl(s.base, `system/qr_login/${way}`, { key }))));
+        if (state.status === 'success') this.emit('music', { logins: true });
+        return state;
+    }
+    /** The logged-in account's own playlists on a platform (我喜歡, made, kept), as groups to open or take in. */
+    async goMusicAccountLists(sourceId, platform) {
+        this.assertOpen();
+        const s = this.goSource(sourceId);
+        let json;
+        try { json = await this.musicFetch(goUrl(s.base, 'playlist/user', { source: platform, page: 1, limit: 100 })); }
+        catch (error) { if (/\b401\b/.test(error.message)) throw Error(`${GO_PLATFORMS[platform] || platform}還沒登入：先登入再來讀`); throw error; }
+        return goGroups(s, goData(json)?.playlists, 'playlist');
+    }
+    /** 發現: the backend's 推薦歌單 (what 'recommend'), its 歌單分類 ('categories') or a category's playlists ('category'). */
+    async goMusicDiscover(sourceId, { what = 'recommend', platform = '', category = '', page = 1 } = {}) {
+        this.assertOpen();
+        const s = this.goSource(sourceId);
+        if (what === 'categories') return goCategories(goData(await this.musicFetch(goUrl(s.base, 'playlist/categories', { sources: s.platforms }))));
+        if (what === 'category') return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/category', { source: platform, category_id: category, page: Math.max(1, Math.floor(page) || 1), limit: 30 })))?.playlists, 'playlist');
+        return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms }))), 'playlist');
+    }
+    /**
+     * Resolve the original link before playing through /stream, which handles the platform's referer.
+     * If the original lookup fails, /switch looks for the same song.
+     */
+    async goMusicLink(s, songId, hint = {}) {
+        const song = readGoId(songId), here = globalThis.location?.protocol;
+        if (!song) throw Error('這首歌的資訊不全：重新搜一次再放');
+        const params = goSongParams(song, hint), platform = GO_PLATFORMS[song.platform] || song.platform;
+        let reason = '沒有返回播放連結';
+        try {
+            const data = goData(await this.musicFetch(goUrl(s.base, 'music/url', params), 'go-json'));
+            if (typeof data?.url === 'string' && /^https?:\/\/\S+$/i.test(data.url.trim())) {
+                return playable(goUrl(s.base, 'music/stream', params), here);
+            }
+        } catch (error) { reason = error.message; }
+        let fallback = '別的平臺也沒找到能播放的版本';
+        if (String(params.name).trim()) {
+            try {
+                const other = goData(await this.musicFetch(goUrl(s.base, 'music/switch', { name: params.name, artist: params.artist, source: song.platform, duration: params.duration }), 'go-json'));
+                if (goItem(other)) {
+                    const match = goSongParams({ ...other, platform: other.source }, { title: other.name || params.name, artist: other.artist || params.artist });
+                    const out = playable(goUrl(s.base, 'music/stream', match), here);
+                    (this.musicNotes ??= new Map()).set(out, `「${params.name}」在${platform}放不了，換成了${GO_PLATFORMS[other.source] || other.source}的`);
+                    if (this.musicNotes.size > 50) this.musicNotes.delete(this.musicNotes.keys().next().value);
+                    return out;
+                }
+            } catch (error) {
+                if (error.status !== 404 || !/no (?:playable )?match$/i.test(error.message)) fallback = `換源失敗（${error.message}）`;
+            }
+        } else {
+            fallback = '缺少歌名，無法換源';
+        }
+        throw Error(`Go Music 未能獲取${platform}的播放連結（${reason}）。${fallback}`);
+    }
+    /** The 歌單 (全部): songs without their files. */
+    async listSongs() { this.assertOpen(); return (await this.music.list('song')).map(({ blob, ...row }) => row); }
+    async songBlob(id) { const row = await this.music.get(id); return row?.blob || null; }
+    /** Adds files ({title, artist, blob}) or source songs ({title, artist, source, songId}) to the 歌單. */
+    async addSongs(list) { return (await this.storeSongs(list)).added; }
+    /** Adds songs to the 歌單 and puts them into one the user made: {added: the songs new to the 歌單, kept: how many
+     *  went into that one (those in it already stay where they are)}. */
+    async addSongsTo(playlistId, list) {
+        const { added, ids } = await this.storeSongs(list);
+        const { kept } = await this.addToPlaylist(playlistId, ids);
+        return { added, kept };
+    }
+    /**
+     * Songs from files picked many at a time ({title, artist, lyric?, blob, file}): a file that cannot be kept is skipped
+     * and said why, one the 歌單 has already (the same file, core/music.js sameFile) is not kept twice — it only gets the
+     * lyrics that came with it. at: the time of the first; each after it a millisecond older, so what was picked stays in
+     * its order with the newest on top. {added, ids (each song's own, new or the one here already), same: the names
+     * here already, skipped: [{name, why}], lyrics: how many of those here already got lyrics}.
+     */
+    async addSongFiles(list, { at = Date.now() } = {}) { return this.storeSongs(list, { picked: true, at }); }
+    /** .lrc files picked without their songs ([{file, lyric}]): each given to the 本機的歌 of the same name (core/music.js
+     *  lyricOwner). {given: how many songs got lyrics, missed: the files no song is for}. */
+    async addLyrics(list) {
+        this.assertOpen();
+        const songs = (await this.listSongs()).filter(s => s.origin === 'file'), missed = [];
+        let given = 0;
+        for (const { file, lyric } of list) {
+            const song = lyric && lyricOwner(String(file), songs);
+            if (!song) { missed.push(String(file)); continue; }
+            await this.music.change(song.id, row => { row.lyric = String(lyric).slice(0, 60000); row.updatedAt = Date.now(); });
+            given++;
+        }
+        if (given) this.emit('music', { library: true });
+        return { given, missed };
+    }
+    /** Keeps songs in the 歌單: {added: the new ones, ids: each song's own (new, or the one the 歌單 had already)}.
+     *  picked: files picked many at a time (addSongFiles): one that cannot be kept is skipped, not the end of it all. */
+    async storeSongs(list, { picked = false, at = 0 } = {}) {
+        this.assertOpen();
+        const now = Date.now(), have = await this.listSongs(), ids = [], same = [], skipped = [], lyrics = [];
+        // a source's songs already here (or earlier in this list), by where they are; the files, when picked
+        const known = new Map(have.filter(h => h.origin === 'source').map(h => [h.source + '\n' + h.songId, h]));
+        const files = picked ? have.filter(h => h.origin === 'file') : [];
+        const rows = list.map((value, i) => {
+            const name = String(value?.file || value?.title || '').slice(0, 200);
+            let row;
+            const bad = why => { if (!picked) throw Error(`「${row.title}」${why}`); skipped.push({ name, why }); return null; };
+            try { row = songRow({ ...value, origin: value.blob ? 'file' : 'source' }, at ? at - i : now + i); }
+            catch (error) { if (!picked) throw error; skipped.push({ name, why: error.message }); return null; }
+            if (row.origin === 'source') {
+                const k = row.source + '\n' + row.songId, dup = known.get(k);
+                ids.push((dup || row).id);
+                if (dup) return null;
+                known.set(k, row);
+                return row;
+            }
+            let blob;
+            try { blob = ownBlob(value.blob); } catch { return bad('不是能用的音訊檔案'); }
+            if (!blob.size) return bad('是空檔案');
+            if (blob.size > MUSIC_LIMITS.file) return bad(`太大了（一首最多 ${MUSIC_LIMITS.file / 1024 / 1024} MB）`);
+            const type = String(blob.type || '').toLowerCase();
+            if (type && !type.startsWith('audio/') && !['application/octet-stream', 'video/mp4', 'video/webm', 'video/ogg'].includes(type)) return bad('不是音訊檔案');
+            const file = picked && value.file ? { file: String(value.file).slice(0, 200) } : {};
+            if (picked) {
+                const dup = files.find(h => sameFile({ ...row, ...file, size: blob.size }, h));
+                if (dup) { ids.push(dup.id); same.push(name); if (row.lyric && row.lyric !== dup.lyric) lyrics.push([dup.id, row.lyric]); return null; }
+                files.push({ ...row, ...file, size: blob.size });
+            }
+            ids.push(row.id);
+            return { ...row, ...file, blob, size: blob.size, mime: type };
+        }).filter(Boolean);
+        if (have.length + rows.length > MUSIC_LIMITS.songs) throw Error(`歌單最多 ${MUSIC_LIMITS.songs} 首`);
+        if (rows.length) await this.music.put(rows);
+        for (const [id, lyric] of lyrics) await this.music.change(id, row => { row.lyric = lyric; row.updatedAt = Date.now(); }).catch(() => null);
+        if (rows.length || lyrics.length || !picked) this.emit('music', { library: true });
+        return { added: rows.map(({ blob, ...row }) => row), ids, same, skipped, lyrics: lyrics.length };
+    }
+    /** The 歌單 the user made: [{id, name, at, songs: [song ids, the newest on top]}], in the order they were made. */
+    async listPlaylists() { this.assertOpen(); return (await this.music.list('playlist')).sort((a, b) => a.at - b.at); }
+    /** Makes a 歌單 ({name}) or renames one ({id, name}). */
+    async savePlaylist({ id = '', name = '' } = {}) {
+        this.assertOpen();
+        const title = String(name || '').trim().slice(0, 40), all = await this.listPlaylists();
+        if (!title) throw Error('給歌單起個名字');
+        if (all.some(p => p.name === title && p.id !== id)) throw Error(`已經有叫「${title}」的歌單了`);
+        let row;
+        if (id) row = await this.music.change(id, p => { p.name = title; p.updatedAt = Date.now(); }).catch(listGone);
+        else {
+            if (all.length >= MUSIC_LIMITS.lists) throw Error(`最多建 ${MUSIC_LIMITS.lists} 個歌單`);
+            // (Later than the last one, also within the same millisecond: the 歌單 stay in the order they were made.)
+            [row] = await this.music.put([{ id: 'playlist:' + globalThis.crypto.randomUUID().slice(0, 8), kind: 'playlist', at: Math.max(Date.now(), (all.at(-1)?.at || 0) + 1), name: title, songs: [] }]);
+        }
+        this.emit('music', { library: true });
+        return row;
+    }
+    /** Deletes a 歌單 the user made: its songs stay in 全部, or (withSongs) go too — but for those in another 歌單. */
+    async deletePlaylist(id, { withSongs = false } = {}) {
+        this.assertOpen();
+        if (withSongs) {
+            const lists = await this.listPlaylists(), elsewhere = new Set(lists.filter(p => p.id !== id).flatMap(p => p.songs));
+            const gone = (lists.find(p => p.id === id)?.songs || []).filter(s => !elsewhere.has(s));
+            if (gone.length) await this.music.removeMany(gone);
+            this.noteGone('music', gone);
+        }
+        await this.music.remove(id);
+        this.noteGone('music', [id]);
+        this.emit('music', { library: true });
+        return true;
+    }
+    /** Puts songs of the 歌單 into one the user made, on top: {playlist, kept: how many were not in it yet}. */
+    async addToPlaylist(id, songIds) {
+        this.assertOpen();
+        const known = new Set((await this.listSongs()).map(s => s.id)), want = [...new Set(songIds.map(String))].filter(s => known.has(s));
+        let kept = 0;
+        const playlist = await this.music.change(id, p => {
+            const inside = new Set(p.songs), fresh = want.filter(s => !inside.has(s));
+            if (p.songs.length + fresh.length > MUSIC_LIMITS.songs) throw Error(`一個歌單最多 ${MUSIC_LIMITS.songs} 首`);
+            kept = fresh.length;
+            p.songs = [...fresh, ...p.songs];
+            p.updatedAt = Date.now();
+        }).catch(listGone);
+        this.emit('music', { library: true });
+        return { playlist, kept };
+    }
+    /** Takes songs out of a 歌單 the user made (they stay in 全部). */
+    async removeFromPlaylist(id, songIds) {
+        this.assertOpen();
+        const gone = new Set(songIds.map(String));
+        const playlist = await this.music.change(id, p => { p.songs = p.songs.filter(s => !gone.has(s)); p.updatedAt = Date.now(); }).catch(listGone);
+        this.emit('music', { library: true });
+        return playlist;
+    }
+    async updateSong(id, patch = {}) {
+        const saved = await this.music.change(id, row => {
+            if ('title' in patch) { const t = String(patch.title || '').trim().slice(0, 200); if (!t) throw Error('歌名不能空著'); row.title = t; }
+            if ('artist' in patch) row.artist = String(patch.artist || '').trim().slice(0, 200);
+            if ('lyric' in patch) { if (patch.lyric) row.lyric = String(patch.lyric).slice(0, 60000); else delete row.lyric; }
+            row.updatedAt = Date.now();
+        });
+        this.emit('music', { library: true });
+        const { blob, ...row } = saved; return row;
+    }
+    /** Deletes songs from the 歌單 (and so from every 歌單 the user made). */
+    async deleteSongs(ids) {
+        const gone = new Set(ids.map(String));
+        await this.music.removeMany([...gone]);
+        this.noteGone('music', [...gone]);
+        const lists = (await this.music.list('playlist')).filter(p => p.songs.some(s => gone.has(s)));
+        if (lists.length) await this.music.put(lists.map(p => ({ ...p, songs: p.songs.filter(s => !gone.has(s)), updatedAt: Date.now() })));
+        this.emit('music', { library: true });
+        return true;
+    }
+    /** A song asked for by name (<bgm>, a shared song): the 歌單 first, then the first fitting search result. */
+    async findSong(want) {
+        // The 歌單 only when the title is the same (晴天 is not 晴天（Live）); a search may be looser.
+        const mine = bestMatch((await this.listSongs()).filter(s => matchScore(s, want) >= 2), want);
+        if (mine) return mine;
+        if (!this.settings.music.sources.some(s => s.enabled)) return null;
+        const { songs } = await this.searchMusic([want.title, want.artist].filter(Boolean).join(' ')).catch(() => ({ songs: [] }));
+        // Nothing by that name: the search's first song stands in, marked so the player shows what really plays.
+        const match = bestMatch(songs, want), found = match || songs[0];
+        return found ? { origin: 'source', source: found.source, songId: found.id, title: found.title, artist: found.artist, ...(match ? {} : { standIn: true }) } : null;
+    }
+    saveSounds(patch) {
+        const next = this.getState(), allowed = ['enabled', 'ambienceVolume', 'sfxVolume', 'vary', 'tapOnly', 'generate', 'versions', 'pack', 'packHidden', 'make'];
+        next.sounds = normalizeSounds({ ...next.sounds, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
+        return this.save(next).sounds;
+    }
+    /** The shipped pack, read once (none when the plugin has no sounds folder or it cannot be read). */
+    packAll() {
+        if (!this.soundPack) return Promise.resolve([]);
+        this.packLoad ||= this.assetFetch(new URL('pack.json', this.soundPack).href).then(r => r.ok ? r.json() : null).then(pack => packRows(pack, this.soundPack)).catch(() => { this.packLoad = null; return []; });
+        return this.packLoad;
+    }
+    /** The shipped sounds in use: none while the pack is off, and not the ones taken out. */
+    async packSounds() {
+        const s = this.settings.sounds;
+        if (s.pack === false) return [];
+        const hidden = new Set(s.packHidden || []);
+        return (await this.packAll()).filter(r => !hidden.has(r.id));
+    }
+    /** The sound library without the audio: the user's own and ElevenLabs-made ones newest first, then the shipped pack. */
+    async listSounds() { return [...(await this.sounds.list('sound')).map(({ blob, kind, ...row }) => row), ...(await this.packSounds()).map(({ url, ...row }) => row)]; }
+    async soundBlob(id) {
+        if (String(id).startsWith('pack:')) {
+            const row = (await this.packAll()).find(r => r.id === id);
+            if (!row) return null;
+            const r = await this.assetFetch(row.url);
+            if (!r.ok) throw Error('讀不到自帶的聲音（' + r.status + '）');
+            return r.blob();
+        }
+        const row = await this.sounds.get(id); return row?.kind === 'sound' ? row.blob : null;
+    }
+    /** How many of the shipped sounds there are, and how many were taken out. */
+    async packInfo() { const all = await this.packAll(); return { names: new Set(all.map(r => r.type + '|' + r.name)).size, count: all.length, hidden: (this.settings.sounds.packHidden || []).length }; }
+    /** Adds sounds: each {name, type, layer, strength, source, describe, seconds, blob}. The names they answer are no longer missing. */
+    async addSounds(list) {
+        this.assertOpen();
+        const at = Date.now(), rows = (Array.isArray(list) ? list : [list]).map((value, i) => {
+            const row = soundRow(value);
+            if (!row.name) throw Error('給聲音起個名字');
+            // Files selected in the phone iframe belong to another window: core/compat.js ownBlob.
+            let blob;
+            try { blob = ownBlob(value?.blob); }
+            catch { throw Error(`「${row.name}」不是能用的音訊檔案`); }
+            if (!blob.size) throw Error(`「${row.name}」不是能用的音訊檔案`);
+            if (blob.size > SOUND_LIMITS.file) throw Error(`「${row.name}」太大了（單個聲音最多 ${SOUND_LIMITS.file / 1024 / 1024} MB）`);
+            const type = String(blob.type || '').toLowerCase();
+            if (type && !type.startsWith('audio/') && !['application/octet-stream', 'video/webm', 'video/ogg'].includes(type)) throw Error(`「${row.name}」不是音訊檔案`);
+            return { ...row, id: crypto.randomUUID(), kind: 'sound', at: at + i, mime: type.startsWith('audio/') ? type : 'audio/mpeg', size: blob.size, blob };
+        });
+        if (!rows.length) return [];
+        await this.sounds.put(rows);
+        for (const key of new Set(rows.map(r => missingKey(r.type, r.name)))) await this.sounds.remove(key);
+        this.emit('sounds', {});
+        return rows.map(({ blob, kind, ...row }) => row);
+    }
+    /** Renames or re-sorts a sound: name, type, layer, strength, describe. */
+    async updateSound(id, patch = {}) {
+        const allowed = ['name', 'type', 'layer', 'strength', 'describe'];
+        if (String(id).startsWith('pack:')) throw Error('自帶的聲音不能改：可以刪掉它，再自己傳一個');
+        const row = await this.sounds.change(id, doc => {
+            if (doc.kind !== 'sound') throw Error('這個聲音已經不在了');
+            const next = soundRow({ ...doc, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
+            if (!next.name) throw Error('給聲音起個名字');
+            Object.assign(doc, next);
+        });
+        await this.sounds.remove(missingKey(row.type, row.name));
+        this.emit('sounds', {});
+        const { blob, kind, ...rest } = row;
+        return rest;
+    }
+    async deleteSounds(ids) {
+        const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean))];
+        // A shipped sound is only taken out of use (it can come back); the others are deleted.
+        const pack = list.filter(id => id.startsWith('pack:'));
+        if (pack.length) this.saveSounds({ packHidden: [...(this.settings.sounds.packHidden || []), ...pack] });
+        for (const id of list) if (!id.startsWith('pack:')) await this.sounds.remove(id);
+        this.noteGone('sounds', list.filter(id => !id.startsWith('pack:')));
+        if (list.length) this.emit('sounds', {});
+        return list.length;
+    }
+    /** 缺的聲音: {type, name, describe, count, at}, the most recent first. */
+    async soundMissing() { return (await this.sounds.list('missing')).map(({ kind, id, ...row }) => row); }
+    async noteMissing({ type, name, describe = '' } = {}) {
+        name = soundName(name);
+        if (!name || !SOUND_KINDS.includes(type)) return;
+        const id = missingKey(type, name), old = await this.sounds.get(id);
+        await this.sounds.put([{ id, kind: 'missing', type, name, describe: String(describe || old?.describe || '').slice(0, 200), count: (old?.count || 0) + 1, at: Date.now() }], { keep: 60 });
+        this.emit('sounds', { missing: true });
+    }
+    async dismissMissing(type, name) { await this.sounds.remove(missingKey(type, name)); this.emit('sounds', { missing: true }); }
+    /** Has ElevenLabs make a sound from an English description and keeps it (an ambience loops: about 22 seconds). */
+    async generateSound({ name, type = 'sfx', describe = '' } = {}, signal) {
+        this.assertOpen();
+        if (!this.providers.currentKey('eleven')) throw Error('要先在引擎 App 裡填 ElevenLabs 的金鑰，才能生成音效');
+        const text = String(describe || '').trim();
+        if (!/[a-z]/i.test(text)) throw Error('寫一句英文描述（比如 heavy wooden door knock），ElevenLabs 才知道做什麼聲音');
+        const ambience = type === 'ambience', o = normalizeSfx(this.settings.sounds.make);
+        // (A loop is never WAV: an ambience made this way is MP3 at the quality chosen, or plain MP3.)
+        const format = ambience && SFX_FORMATS[o.format].noLoop ? SFX_FORMATS.mp3.id : SFX_FORMATS[o.format].id;
+        const blob = await this.providers.soundEffect({ text, loop: ambience, seconds: ambience ? 22 : 0, model: SFX_MODELS[o.model], influence: o.influence, format }, signal);
+        this.ledger.sfx();
+        const [row] = await this.addSounds([{ name, type, layer: 'bed', source: 'eleven', describe: text, blob }]);
+        return row;
+    }
+    /**
+     * 「ElevenLabs 做一個聲音」 (0.9.37): one take with the page's options, not kept until the user keeps it.
+     * text: the English prompt (the page has the text model write it when 改寫 is on). Answers {blob, cost, text}.
+     */
+    async makeSoundTake({ text = '', model, loop, seconds, influence, format } = {}, signal) {
+        this.assertOpen();
+        if (!this.providers.currentKey('eleven')) throw Error('要先在引擎 App 裡填 ElevenLabs 的金鑰，才能生成音效');
+        const prompt = String(text || '').trim().slice(0, SFX_LIMITS.text);
+        if (!/[a-z]/i.test(prompt)) throw Error('要一句英文描述：寫英文，或者開啟「改寫」讓小手機的文字模型翻成英文');
+        const o = normalizeSfx({ model, loop, seconds, influence, format });
+        const take = await this.providers.soundEffectTake({ text: prompt, model: SFX_MODELS[o.model], loop: o.loop, seconds: o.seconds, influence: o.influence, format: SFX_FORMATS[o.format].id }, signal);
+        this.ledger.sfx();
+        return { blob: take.blob, cost: take.cost, text: prompt };
+    }
+    /** A take the user keeps: into the library as an ElevenLabs sound, under its name and kind. */
+    async keepSoundTake({ name, type = 'sfx', layer = 'bed', describe = '', blob } = {}) {
+        if (!(blob instanceof Blob) && typeof blob?.arrayBuffer !== 'function') throw Error('這個版本已經不在了');
+        const [row] = await this.addSounds([{ name, type, layer: type === 'ambience' && layer === 'dot' ? 'dot' : 'bed', source: 'eleven', describe: String(describe || '').slice(0, SFX_LIMITS.text), blob }]);
+        return row;
+    }
+    /** 匯出音效包: the chosen sounds (all when none are named) in one file to share. */
+    async exportSounds(ids = null, name = '') {
+        const wanted = Array.isArray(ids) && ids.length ? new Set(ids) : null;
+        // Only the user's own and ElevenLabs-made sounds: everyone has the shipped pack.
+        const rows = (await this.sounds.list('sound')).filter(r => !wanted || wanted.has(r.id)).reverse();
+        if (!rows.length) throw Error('還沒有聲音可以匯出');
+        const sounds = [];
+        for (const r of rows) sounds.push({ ...soundRow(r), mime: r.mime, data: await this.base64(r.blob) });
+        return new Blob([JSON.stringify({ format: PACK_FORMAT, version: 1, name: String(name || '').slice(0, 60), at: Date.now(), sounds })], { type: 'application/json' });
+    }
+    /** 匯入音效包: adds the pack's sounds (one already here, same name, kind and size, is skipped). source: who made them (自帶 for the shipped pack). */
+    async importSounds(file, { source = '' } = {}) {
+        const pack = readPack(typeof file === 'string' ? file : await file.text());
+        const have = new Set((await this.sounds.list('sound')).map(r => [r.type, r.name, r.layer, r.size].join('|')));
+        const add = [];
+        for (const s of pack.sounds) {
+            let bytes;
+            try { bytes = Uint8Array.from(atob(s.data), c => c.charCodeAt(0)); } catch { continue; }
+            const key = [s.type, s.name, s.layer, bytes.length].join('|');
+            if (have.has(key)) continue;
+            have.add(key);
+            add.push({ ...s, ...(source ? { source } : {}), blob: new Blob([bytes], { type: s.mime }) });
+        }
+        await this.addSounds(add);
+        return { added: add.length, skipped: pack.sounds.length - add.length, name: pack.name };
+    }
+    // ---------- 助手 ----------
+    /** Assistant settings never contain chat history or the tavern's assembled request context. */
+    saveAssistant(patch) {
+        validateAssistantPatch(patch);
+        const next = this.getState();
+        const proposed = { ...next.assistant, ...clone(patch) };
+        if (proposed.activePreset !== 'companion' && !proposed.presets.some(p => p.id === proposed.activePreset)) throw Error('請選擇存在的助手預設');
+        next.assistant = normalizeAssistant(proposed);
+        const result = this.save(next).assistant;
+        this.emit('assistant', { settings: true });
+        return result;
+    }
+    /** Assistant conversations belong to this account, independently of the open story/card. With a query: only those
+     *  whose title or words have it (any case); one found in the words has match, the words around the first place. */
+    async assistantThreads(query = '') {
+        this.assertOpen();
+        const rows = await this.apps.list('assistant'), wanted = typeof query === 'string' ? query.trim().toLowerCase() : '';
+        if (!wanted) return rows.map(assistantSummary);
+        const found = [];
+        for (const thread of rows) {
+            if (String(thread.title || '').toLowerCase().includes(wanted)) { found.push(assistantSummary(thread)); continue; }
+            for (const m of thread.messages || []) {
+                const words = (m.role === 'assistant' ? assistantThoughts(m.text, m.meta?.reasoningFormat).text : String(m.text || '')).replaceAll(ASSISTANT_IMAGE_SLOT, ' ');
+                const at = words.toLowerCase().indexOf(wanted);
+                if (at < 0) continue;
+                const from = Math.max(0, at - 16);
+                found.push({...assistantSummary(thread), match: (from ? '…' : '') + words.slice(from, at + wanted.length + 40).replace(/\s+/g, ' ').trim()});
+                break;
+            }
+        }
+        return found;
+    }
+    async assistantThread(id) {
+        this.assertOpen();
+        const thread = await this.apps.get(assistantId(id));
+        return thread?.kind === 'assistant' ? assertAssistantThread(thread) : null;
+    }
+    // Assistant books share the conversation's database so edits and summary commits can
+    // check the same revision in one transaction. Chat books keep their existing database.
+    async assistantMemoryData(id, vector = false) {
+        this.assertOpen(); assistantId(id);
+        const key = vector ? 'vec:' + id : bookId(id), rows = await this.apps.getMany([id, key]);
+        const thread = rows.get(id), doc = rows.get(key);
+        if (thread?.kind !== 'assistant' || !doc || doc.memoryRevision !== (thread.memoryRevision || 0)) return vector ? null : emptyBook(id);
+        return doc;
+    }
+    assistantMemoryBook(id) { return this.assistantMemoryData(id); }
+    assistantMemoryVectors(id) { return this.assistantMemoryData(id, true); }
+    async assistantMemoryChange(id, change, name = '', expectedRevision, expectedMemoryRevision) {
+        this.assertOpen(); assistantId(id);
+        const key = bookId(id);
+        const saved = await this.apps.changeRelated(id, [key], (thread, docs) => {
+            assertAssistantThread(thread);
+            if ((expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) || (expectedMemoryRevision !== undefined && (thread.memoryRevision || 0) !== expectedMemoryRevision)) throw Error('助手會話或記憶已變化，這次整理沒有寫入');
+            const old = docs.get(key), current = old?.memoryRevision === (thread.memoryRevision || 0) ? old : emptyBook(id, name);
+            const next = {...cleanBook(change(clone(current))), memoryRevision: thread.memoryRevision || 0};
+            next.threadId = id; next.id = key;
+            thread.at = thread.updatedAt = Math.max(Date.now(), (thread.updatedAt || 0) + 1);
+            docs.set(key, next); return next;
+        });
+        this.emit('memory', {threadId: id, persisted: true});
+        return saved;
+    }
+    async assistantMemorySaveVectors(id, doc, expectedRevision, expectedMemoryRevision) {
+        this.assertOpen(); assistantId(id);
+        const key = 'vec:' + id;
+        return this.apps.changeRelated(id, [key], (thread, docs) => {
+            assertAssistantThread(thread);
+            if ((expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) || (expectedMemoryRevision !== undefined && (thread.memoryRevision || 0) !== expectedMemoryRevision)) throw Error('助手會話或記憶已變化，檢索快取沒有寫入');
+            const next = {...clone(doc), id: key, kind: 'vectors', threadId: id, at: Date.now(), memoryRevision: thread.memoryRevision || 0};
+            docs.set(key, next); return next;
+        });
+    }
+    async assistantMemoryRevise(id, change = null) {
+        this.assertOpen(); assistantId(id);
+        const key = bookId(id), vector = 'vec:' + id;
+        const saved = await this.apps.changeRelated(id, [key, vector], (thread, docs) => {
+            assertAssistantThread(thread);
+            const old = docs.get(key), current = old?.memoryRevision === (thread.memoryRevision || 0) ? old : emptyBook(id, thread.title);
+            const next = change ? cleanBook(change(clone(current))) : null;
+            thread.memoryRevision = (thread.memoryRevision || 0) + 1;
+            thread.at = thread.updatedAt = Math.max(Date.now(), (thread.updatedAt || 0) + 1);
+            if (next) { next.threadId = id; next.id = key; next.memoryRevision = thread.memoryRevision; }
+            docs.set(key, next); docs.set(vector, null);
+            return next || emptyBook(id, thread.title);
+        });
+        this.emit('memory', {threadId: id, reset: true, persisted: true}); return saved;
+    }
+    assistantMemoryForget(id) { return this.assistantMemoryRevise(id).then(() => {}); }
+    async newAssistantThread() {
+        this.assertOpen();
+        const now = Date.now(), thread = { id: 'assistant:' + crypto.randomUUID(), kind: 'assistant', title: '新對話', createdAt: now, updatedAt: now, at: now, messages: [] };
+        const [saved] = await this.apps.put([thread]);
+        this.emit('assistant', { threadId: saved.id, persisted: true });
+        return saved;
+    }
+    async appendAssistantMessage(id, value, expectedLastId, expectedRevision) {
+        this.assertOpen();
+        if (expectedLastId != null && (typeof expectedLastId !== 'string' || !expectedLastId.trim() || expectedLastId.length > 200)) throw Error('助手訊息定位無效');
+        const message = assistantMessage(value);
+        const saved = await this.apps.change(assistantId(id), thread => {
+            assertAssistantThread(thread);
+            if (expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) throw Error('助手會話已變化，這次回覆沒有寫入');
+            // Check and append share the same IndexedDB readwrite transaction, including across tabs.
+            if (expectedLastId != null && thread.messages.at(-1)?.id !== expectedLastId) throw Error('助手會話已變化，這次回覆沒有寫入');
+            if (thread.messages.length >= ASSISTANT_LIMITS.messages) throw Error('這條助手會話已達到 500 條訊息，請新建對話後繼續');
+            const now = Math.max(Date.now(), Number(thread.updatedAt || thread.at) + 1);
+            message.at = now;
+            if (message.role === 'user' && !thread.titleEdited && !thread.messages.some(item => item.role === 'user')) thread.title = assistantFirstTitle(message);
+            thread.messages.push(message);
+            thread.revision = (thread.revision || 0) + 1;
+            thread.at = thread.updatedAt = now;
+        });
+        this.emit('assistant', { threadId: saved.id, persisted: true });
+        return saved;
+    }
+    async mutateAssistantThread(id, mutate, {history = true, changedMessage = ''} = {}) {
+        this.assertOpen();
+        const saved = await this.apps.changeRelated(assistantId(id), [bookId(id), 'vec:' + id], (thread, docs) => {
+            assertAssistantThread(thread);
+            const before = history ? clone(thread.messages) : [];
+            mutate(thread);
+            if (history) {
+                thread.revision = (thread.revision || 0) + 1;
+                const old = docs.get(bookId(id)), revision = thread.memoryRevision || 0;
+                const time = m => m.variants?.[0]?.at ?? m.at;
+                const changed = before.filter(m => { const now = thread.messages.find(n => n.id === m.id); return !now || JSON.stringify([m.role, m.text, m.attachments]) !== JSON.stringify([now.role, now.text, now.attachments]); }).map(time);
+                thread.memoryRevision = revision + 1;
+                const left = thread.messages.map(m => ({id: m.id, at: time(m), from: m.role === 'user' ? 'me' : '助手', kind: 'text', text: m.text || '【附件】'}));
+                const onlyLast = changedMessage && before.at(-1)?.id === changedMessage;
+                docs.set(bookId(id), onlyLast && old?.memoryRevision === revision ? {...pruneBook(old, changed, left), memoryRevision: thread.memoryRevision} : null);
+                docs.set('vec:' + id, null);
+            }
+            thread.at = thread.updatedAt = Math.max(Date.now(), Number(thread.updatedAt || thread.at) + 1);
+            return thread;
+        });
+        this.emit('assistant', { threadId: saved.id, persisted: true, ...(history ? {memoryReset: true} : {}) }); return saved;
+    }
+    async renameAssistantThread(id, title) {
+        if (typeof title !== 'string' || !title.trim() || title.trim().length > ASSISTANT_LIMITS.title) throw Error('會話名字請填寫 1–80 個字元');
+        return this.mutateAssistantThread(id, thread => { thread.title = title.trim(); thread.titleEdited = true; }, {history: false});
+    }
+    /** A message's words changed. A reply's thinking is kept apart (in meta.reasoning) and expectedText is its words as
+     *  shown; a reply with a picture keeps its words. */
+    async editAssistantMessage(id, messageId, text, expectedText) {
+        if (typeof text !== 'string' || text.length > ASSISTANT_LIMITS.reply) throw Error('訊息格式無效或太長');
+        return this.mutateAssistantThread(id, thread => {
+            const message = thread.messages.find(m => m.id === messageId);
+            if (!message) throw Error('這條訊息已經不在了');
+            if (message.role === 'user') {
+                if (text.length > ASSISTANT_LIMITS.text) throw Error('訊息格式無效或超過 100000 字元');
+                if (expectedText !== undefined && message.text !== expectedText) throw Error('這條訊息已經被修改，請重新開啟編輯');
+                if (!text.trim() && !message.attachments?.length) throw Error('訊息不能為空');
+                message.text = text.trim(); message.editedAt = Date.now();
+                return;
+            }
+            if (message.meta?.image) throw Error('帶圖片的回覆不能編輯');
+            const parts = assistantThoughts(message.text, message.meta?.reasoningFormat);
+            if (expectedText !== undefined && parts.text.trim() !== expectedText.trim()) throw Error('這條回覆已經變了，請重新開啟編輯');
+            if (!text.trim()) throw Error('回覆不能為空');
+            const reasoning = [message.meta?.reasoning?.trim(), parts.reasoning.trim()].filter(Boolean).filter((value, i, all) => all.indexOf(value) === i).join('\n\n');
+            const meta = assistantMeta({...message.meta, reasoning});
+            message.text = text.trim(); message.meta = meta; message.editedAt = Date.now();
+            const shown = message.selected || 0;
+            if (Array.isArray(message.variants) && message.variants[shown]) message.variants[shown] = {...message.variants[shown], text: message.text, meta};
+        });
+    }
+    /** 從這裡新開: a new conversation with this one's messages up to that one (words, files and pictures as they are). */
+    async forkAssistantThread(id, messageId) {
+        const source = await this.assistantThread(id);
+        if (!source) throw Error('這條助手會話已經不在了');
+        const index = source.messages.findIndex(m => m.id === messageId);
+        if (index < 0) throw Error('這條訊息已經不在了');
+        const now = Date.now(), title = assistantClip(source.title || '新對話', ASSISTANT_LIMITS.title - 4) + '（分叉）';
+        const thread = { id: 'assistant:' + crypto.randomUUID(), kind: 'assistant', title, titleEdited: true, createdAt: now, updatedAt: now, at: now, messages: clone(source.messages.slice(0, index + 1)) };
+        const [saved] = await this.apps.put([thread]);
+        this.emit('assistant', { threadId: saved.id, persisted: true });
+        return saved;
+    }
+    /** 接著寫: the last reply's words and details, now that more was written after it. */
+    async continueAssistantMessage(id, messageId, value, expectedRevision) {
+        const result = assistantMessage({ ...value, role: 'assistant' });
+        return this.mutateAssistantThread(id, thread => {
+            if (expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) throw Error('助手會話已變化，這次回覆沒有寫入');
+            const message = thread.messages.at(-1);
+            if (message?.id !== messageId || message.role !== 'assistant') throw Error('這條回覆已經不是最後一條了');
+            message.text = result.text;
+            if (result.meta) message.meta = result.meta; else delete message.meta;
+            const shown = message.selected || 0;
+            if (Array.isArray(message.variants) && message.variants[shown]) message.variants[shown] = { text: result.text, at: message.at, ...(result.meta ? { meta: result.meta } : {}) };
+        }, {changedMessage: messageId});
+    }
+    /** A title the model wrote: put on only while the conversation still has the one it started with (not renamed). */
+    async autoTitleAssistantThread(id, title, expectedTitle) {
+        const next = assistantClip(String(title || '').replace(/\s+/g, ' ').trim(), ASSISTANT_LIMITS.title);
+        if (!next) return null;
+        const thread = await this.assistantThread(id);
+        if (!thread || thread.titleEdited || thread.title !== expectedTitle || thread.title === next) return thread;
+        return this.mutateAssistantThread(id, row => { if (!row.titleEdited && row.title === expectedTitle) row.title = next; }, { history: false });
+    }
+    async deleteAssistantMessage(id, messageId) {
+        return this.mutateAssistantThread(id, thread => {
+            const index = thread.messages.findIndex(m => m.id === messageId);
+            if (index < 0) throw Error('這條訊息已經不在了');
+            thread.messages.splice(index, 1);
+        });
+    }
+    async selectAssistantVariant(id, messageId, selected) {
+        return this.mutateAssistantThread(id, thread => {
+            const message = thread.messages.find(m => m.id === messageId), variants = message?.variants;
+            if (message?.role !== 'assistant' || !Array.isArray(variants) || !Number.isInteger(selected) || !variants[selected]) throw Error('這個回覆版本已經不在了');
+            message.selected = selected;
+            message.text = variants[selected].text; message.meta = variants[selected].meta; message.at = variants[selected].at;
+        }, {changedMessage: messageId});
+    }
+    async addAssistantVariant(id, messageId, value, expectedRevision) {
+        const result = assistantMessage({...value, role: 'assistant'});
+        return this.mutateAssistantThread(id, thread => {
+            if ((thread.revision || 0) !== expectedRevision) throw Error('助手會話已變化，這次回覆沒有寫入');
+            const message = thread.messages.find(m => m.id === messageId);
+            if (message?.role !== 'assistant') throw Error('這條回覆已經不在了');
+            const variants = message.variants || [{text: message.text, at: message.at, ...(message.meta ? {meta: message.meta} : {})}];
+            if (variants.length >= ASSISTANT_LIMITS.variants) throw Error('這條訊息已有 20 個回覆版本');
+            variants.push({text: result.text, at: result.at, meta: result.meta});
+            message.variants = variants; message.selected = variants.length - 1;
+            message.text = result.text; message.meta = result.meta; message.at = result.at;
+        }, {changedMessage: messageId});
+    }
+    async clearAssistantThread(id) {
+        return this.mutateAssistantThread(id, thread => {
+            thread.messages = [];
+            thread.titleEdited = false;
+            thread.title = '新對話';
+        });
+    }
+    async deleteAssistantThread(id) {
+        this.assertOpen();
+        const threadId = assistantId(id), thread = await this.apps.get(threadId);
+        if (!thread) return false;
+        assertAssistantThread(thread);
+        await this.apps.removeMany([threadId, bookId(threadId), 'vec:' + threadId]);
+        this.noteGone('assistant', [threadId], Math.max(thread.restoredAt || 0, thread.updatedAt || 0));
+        this.emit('assistant', { threadId, deleted: true, persisted: true });
+        return true;
     }
     // ---------- 朋友圈 ----------
     /** Moments options: {auto, every, dailyMax, images, replyToMe}. */
@@ -1195,51 +3135,260 @@ export class PhoneBackend {
         next.moments = normalizeMoments({ ...next.moments, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
         return this.save(next).moments;
     }
-    // ---------- 分区 ----------
-    /** The card open in the tavern now: {key, name, members}. With 分区 on, the phone shows that card's own things. */
+    saveForum(patch) {
+        const next=this.getState();
+        next.forum=normalizeForum({...next.forum,...Object.fromEntries(Object.entries(patch||{}).filter(([key])=>['auto','every','dailyMax'].includes(key)))});
+        return this.save(next).forum;
+    }
+    async forumAutoToday() {
+        const start=new Date();start.setHours(0,0,0,0);
+        return new Set((await this.apps.list('forum')).filter(p=>p.source==='auto'&&p.autoBatch&&p.at>=start.getTime()).map(p=>p.autoBatch)).size;
+    }
+    // ---------- 分區 ----------
+    /** The card open in the tavern now: {key, name, members}. With 分區 on, the phone shows that card's own things. */
     setSpace(space) {
-        const next = { key: String(space?.key || '').slice(0, 300), name: String(space?.name || '').slice(0, 80), members: (Array.isArray(space?.members) ? space.members : []).map(String).filter(Boolean).slice(0, 30) };
-        if (next.key === this.space.key && next.name === this.space.name && next.members.join('\n') === this.space.members.join('\n')) return;
+        const next = { key: String(space?.key || '').slice(0, 300), name: String(space?.name || '').slice(0, 80), members: (Array.isArray(space?.members) ? space.members : []).map(String).filter(Boolean).slice(0, 30), ...(space?.save ? { save: String(space.save) } : {}) };
+        if (next.key === this.space.key && next.save === this.space.save && next.name === this.space.name && next.members.join('\n') === this.space.members.join('\n')) return;
         this.space = next;
+        // 按聊天: only a usable identity can claim the card's older things. Never shorten two saves into one.
+        if (next.key && validChatSave(next.save) && this.settings.chat?.partition === 'chat' && !this.settings.chat.firstSaves?.[next.key]) {
+            const state = this.getState();
+            state.chat.firstSaves = { ...state.chat.firstSaves, [next.key]: next.save };
+            this.save(state);
+        }
+        // The card's own characters belong to it (so they do not show up in other cards as roles no story has met).
+        if (next.key && next.members.length) this.tagRoles(next.members, next.key);
         this.emit('space', { space: clone(next) });
         if (!this.here()) return;
         this.emit('chat', { threadId: '' }); this.emit('moments', {}); this.emit('forum', {}); this.emit('peek', {});
     }
-    /** The space lists are filtered by, or null when 分区 is off (or no card is open). */
+    /** The settings as the card open now sees them: of roles sharing a name, only its own (core/routes.js rolesSeen). Whoever finds a
+     *  role by its name reads this. The settings themselves when nobody shares a name. */
+    get seen() { const routes = rolesSeen(this.settings.routes, this.space.key); return routes === this.settings.routes ? this.settings : { ...this.settings, routes }; }
+    /** The space lists are filtered by: null only when 分區 is off, pending while the host identity is unavailable. */
     here() { return activeSpace(this.settings, this.space); }
-    /** The key new items are made under ('' = shared). */
+    /** A read/action belongs to this visit, not a later visit to a key with the same text (A → B → A). */
+    spaceGuard() {
+        const space = this.space, how = this.settings.chat?.partition;
+        return () => !this.closed && this.settings.chat?.partition === how && (how === 'none' || this.space === space);
+    }
+    assertSpaceReady() { if (this.here()?.pending) throw Error('酒館聊天標識尚未就緒，請等聊天載入完後再試'); }
+    /** The key lists are filtered and 查手機 is stored by ('' = shared, also when 分區 is off). */
     spaceKey() { return this.here()?.key || ''; }
+    /** The card open now, whether 分區 is on or not: new things remember the card they were made in, so turning 分區 on
+     *  later sorts them. ('' when no card is open: shared.) */
+    cardKey() { return this.space.key || ''; }
+    /** The tavern chat open now, when the tavern says (分區 按聊天): `card#chat`, else ''. New things remember it too. */
+    saveKey() { return this.space.key && validChatSave(this.space.save) ? `${this.space.key}#${this.space.save}` : ''; }
+    /** What a new thing is marked with. Pending identities must not create shared, untagged data. */
+    spaceTag() { this.assertSpaceReady(); return { space: this.cardKey(), ...(this.saveKey() ? { save: this.saveKey() } : {}) }; }
+    /** Who the picture rules name: the open card's people and the given speakers (null: everyone). */
+    drawCast(speakers = []) { return drawCast(this.seen, this.space, speakers); }
     /** The roles that speak in a card's story belong to that card's contacts. Saved only when something changed. */
     tagRoles(names, key = this.space.key) {
+        // Met in a tavern chat: that goes for its card as well.
+        const keys = key && key === this.saveKey() ? [this.space.key, key] : [key];
         if (!key || !names?.length) return false;
         const want = new Set(names.map(String)), next = this.getState();
         let changed = false;
-        for (const route of next.routes) {
+        for (const route of rolesSeen(next.routes, this.space.key)) {
             if (!want.has(route.name)) continue;
-            const cards = Array.isArray(route.cards) ? route.cards : [];
-            if (!cards.includes(key)) { route.cards = [...cards, key].slice(-100); changed = true; }
+            const cards = Array.isArray(route.cards) ? route.cards : [], add = keys.filter(k => !cards.includes(k));
+            if (add.length) { route.cards = [...cards, ...add].slice(-100); changed = true; }
+            // Met in a story for the first time: it goes in that card's group.
+            if (!cards.length && !route.group) this.#joinCard(next, route, keys[0], keys[0] === this.space.key ? this.space.name : '');
         }
         if (changed) this.save(next);
         return changed;
     }
-    /** Contacts of the card open now (all of them when 分区 is off). */
-    contacts() { return chatContacts(this.settings, this.here()); }
-    /** Phone chats of the card open now. */
-    async threads() {
-        const here = this.here(), removed = deletedContactNames(this.settings.chat);
-        return (await this.chats.list()).filter(t => inSpace(t, here) && !(t.type === 'dm' && removed.has(t.members?.[0])));
+    /** Contacts of the card open now (all of them when 分區 is off). */
+    contacts() { return chatContacts(this.seen, this.here()); }
+    /** Who 論壇 and 朋友圈 write about. With 分區 on: the open card's own people (its characters, roles met in its
+     *  story or added to it, contacts added under it), not the roles no story has met yet, which can be added from
+     *  聯絡人 →「＋」. All contacts when that leaves no one. */
+    crowd() {
+        const here = this.here(), all = this.contacts();
+        if (!here) return all;
+        const own = all.filter(c => c.source === 'manual' || (here.members || []).includes(c.name) || this.settings.routes.some(r => r.name === c.name && roleInSpace(r, here)));
+        return own.length ? own : all;
     }
-    /** Removes what was made under the open card (or everything, with 分区 off). */
+    /** Who the user has blocked here (黑名單): they neither post nor comment in 朋友圈, and their posts stay out of sight. */
+    async blockedNames() { return (await this.threads()).filter(t => t.type === 'dm' && t.blocked).map(t => t.members[0]); }
+    /** Phone chats of the card open now. A late read never supplies another visit's list. */
+    async threads() { const here = this.here(), valid = this.spaceGuard(), removed = deletedContactNames(this.settings.chat); const list = await this.chats.list(); return valid() ? list.filter(t => inSpace(t, here) && !(t.type === 'dm' && removed.has(t.members?.[0]))) : []; }
+    /** Full chats linked to one story reply, with the same partition/visit guard as the list. */
+    async storyThreads(story) { const here = this.here(), valid = this.spaceGuard(); const list = await this.chats.forStory(story); return valid() ? list.filter(t => inSpace(t, here)) : []; }
+    /** Direct ids (an open chat or a notification) obey the same filter as the list. */
+    async getChatThread(id) {
+        const here = this.here(), valid = this.spaceGuard(), thread = await this.chats.get(id);
+        return valid() && thread && inSpace(thread, here) ? thread : null;
+    }
+    /** Messages holding these words, in the chats the list shows (core/chats.js searchThreads). */
+    async searchChatMessages(query, options = {}) {
+        this.assertOpen();
+        const here = this.here(), valid = this.spaceGuard(), list = await this.chats.exportThreads();
+        return searchThreads(valid() ? list.filter(t => inSpace(t, here) && !(t.type === 'dm' && t.friend?.by === 'me')) : [], query, options);
+    }
+    /** Removes what was made under the open card (or everything, with 分區 off). */
     async clearHere(list, remove, clearAll) {
         const here = this.here();
+        if (here?.pending) return 0;
         if (!here) return clearAll();
-        const mine = (await list()).filter(x => x.space === here.key);
+        const mine = (await list()).filter(x => here.card ? inSpace(x, here) : x.space === here.key);
         for (const x of mine) await remove(x.id);
         return mine.length;
     }
     hotId() { const key = this.spaceKey(); return key ? 'forum-hot:' + key : 'forum-hot'; }
 
-    // ---------- 论坛 ----------
+    // ---------- 我的主題 (core/looks.js) ----------
+    /** The themes kept, newest first, without their files. One that came from another device gets its small picture here. */
+    async listLooks() {
+        const out = [];
+        for (const { blob, ...row } of await this.apps.listFrom('looks:')) {
+            if (!row.thumb && blob) {
+                row.thumb = await lookThumb({ blob }).catch(() => null);
+                if (row.thumb) await this.apps.change(row.id, doc => { doc.thumb = row.thumb; }).catch(() => {});
+            }
+            out.push(row);
+        }
+        return out;
+    }
+    async saveLook(look) {
+        if (!/^looks:[\w-]{1,80}$/.test(look?.id || '') || typeof look.blob?.arrayBuffer !== 'function') throw Error('主題內容無效');
+        await this.appsMutate('looks', () => this.apps.put([{ ...look, kind: 'look' }]));
+        return true;
+    }
+    async renameLook(id, { name, author }) {
+        const line = text => String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 40);
+        if (!line(name)) throw Error('要有名字');
+        await this.appsMutate('looks', () => this.apps.change(id, doc => { doc.name = line(name); doc.author = line(author); doc.updatedAt = Date.now(); }));
+        return true;
+    }
+    /** A theme the phone is showing pictures of stays until another is put on. */
+    async deleteLook(id) {
+        const phone = await this.library.getPhone();
+        if ([phone.wallpaper, ...Object.values(phone.icons)].some(one => one?.kind === 'look' && one.id === id)) throw Error('手機現在正在用這個主題，先換一個再刪');
+        this.noteGone('looks', [id]);
+        await this.appsMutate('looks', () => this.apps.remove(id));
+        return true;
+    }
+    /** A theme's pictures, as the phone shows them. */
+    async lookFiles(id) {
+        const look = await this.apps.get(id);
+        return look?.kind === 'look' && look.blob ? lookPictures(look) : null;
+    }
+
+    // ---------- 相簿的分類 (core/albums.js) ----------
+    /** 收藏 and the 相簿 one made, in order: [{id, name, photos, at, order}]. */
+    async listAlbums() { this.assertOpen(); return albumsInOrder(await this.apps.listFrom('albums:')); }
+    async favoritePhotoIds() { this.assertOpen(); return (await this.apps.get(FAVORITES))?.photos || []; }
+    /** Keep album edits and protected cleanup in one order, including other tabs when Web Locks is available. */
+    #keepPhotoChange(work) {
+        const run=()=>globalThis.navigator?.locks?.request
+            ? globalThis.navigator.locks.request('st-iphonie-photo-keep:'+this.settings.scope,work) : work();
+        const job=(this.photoKeepJob||Promise.resolve()).then(run);
+        this.photoKeepJob=job.catch(()=>{});
+        return job;
+    }
+    /** Confirmed candidate ids only; recheck favourites and user albums before each batch. */
+    async appPhotoIds() {
+        const [wardrobe, books] = await Promise.all([this.apps.listFrom('wardrobe:'),this.bookshelf.list()]);
+        return new Set([...wardrobe.flatMap(wardrobePhotos),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
+    }
+    async unkeptPhotos() {
+        this.assertOpen();
+        const [photos,albums,phone]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.getPhone()]);
+        const chat=this.settings.chat||{},shown=a=>a?.kind==='photo'?a.photoId:null;
+        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
+        for (const id of await this.appPhotoIds()) keep.add(id);
+        const rows=photos.filter(p=>!keep.has(p.id));
+        return {photos:rows.map(({id,name,size})=>({id,name,size})),count:rows.length,bytes:rows.reduce((n,p)=>n+(p.size||0),0),kept:photos.length-rows.length};
+    }
+    async deleteUnkeptPhotos(ids) {
+        this.assertOpen();
+        return this.#keepPhotoChange(async()=>{
+        const requested=new Set((Array.isArray(ids)?ids:[]).map(String));
+        if(!requested.size)return {count:0,bytes:0,kept:0};
+        let count=0,bytes=0;const initial=await this.unkeptPhotos(),pending=initial.photos.filter(p=>requested.has(p.id));
+        for(let i=0;i<pending.length;i+=16){
+            const safe=new Set((await this.unkeptPhotos()).photos.map(p=>p.id)),batch=pending.slice(i,i+16).filter(p=>safe.has(p.id));
+            if(!batch.length)continue;
+            await this.deletePhotos(batch.map(p=>p.id));count+=batch.length;bytes+=batch.reduce((n,p)=>n+(p.size||0),0);
+        }
+        return {count,bytes,kept:requested.size-count};
+        });
+    }
+    /** Gives these photos the heart, or takes it away. */
+    async favoritePhotos(ids, on = true) {
+        this.assertOpen();
+        return this.#keepPhotoChange(async()=>{
+        const list = [...new Set((ids || []).map(String))], now = Date.now();
+        const out = new Set(list), edit = row => { const have = Array.isArray(row.photos) ? row.photos : [], inside = new Set(have); row.photos = on ? [...list.filter(id => !inside.has(id)), ...have] : have.filter(id => !out.has(id)); row.updatedAt = now; };
+        await this.appsMutate('albums', () => this.apps.change(FAVORITES, edit).catch(async error => {
+            if (error?.code !== 'MISSING') throw error;
+            const row = { id: FAVORITES, kind: 'album', name: '收藏', at: now, updatedAt: now, photos: [] };
+            edit(row);
+            await this.apps.put([row]);
+        }));
+        return true;
+        });
+    }
+    /** Makes a 相簿 ({name}) or renames one ({id, name}). */
+    async saveAlbum({ id = '', name = '' } = {}) {
+        this.assertOpen();
+        const title = albumName(name), all = await this.listAlbums();
+        if (!title) throw Error('給相簿起個名字');
+        if (title === '收藏' || all.some(row => row.name === title && row.id !== id)) throw Error(`已經有叫「${title}」的相簿了`);
+        if (id === FAVORITES) throw Error('收藏不能改名');
+        if (id) return this.appsMutate('albums', () => this.apps.change(id, row => { row.name = title; row.updatedAt = Date.now(); }));
+        if (all.filter(row => row.id !== FAVORITES).length >= ALBUM_LIMITS.albums) throw Error(`最多建 ${ALBUM_LIMITS.albums} 個相簿`);
+        const now = Date.now(), row = { id: 'albums:' + now.toString(36) + Math.random().toString(36).slice(2, 8), kind: 'album', name: title, at: now, updatedAt: now, order: Math.max(0, ...all.map(a => a.order || 0)) + 1, photos: [] };
+        await this.appsMutate('albums', () => this.apps.put([row]));
+        return row;
+    }
+    /** A 相簿 goes; its photos stay in the album. */
+    async deleteAlbum(id) {
+        if (id === FAVORITES) throw Error('收藏不能刪');
+        this.noteGone('albums', [id]);
+        await this.appsMutate('albums', () => this.apps.remove(id));
+        return true;
+    }
+    /** Puts photos into a 相簿, on top; {added: how many were not in it yet}. */
+    async addToAlbum(id, ids) {
+        this.assertOpen();
+        return this.#keepPhotoChange(async()=>{
+        let added = 0;
+        await this.appsMutate('albums', () => this.apps.change(id, row => {
+            const have = Array.isArray(row.photos) ? row.photos : [], inside = new Set(have), fresh = [...new Set((ids || []).map(String))].filter(x => !inside.has(x));
+            added = fresh.length;
+            row.photos = [...fresh, ...have];
+            row.updatedAt = Date.now();
+        }));
+        return { added };
+        });
+    }
+    /** Takes photos out of a 相簿 (they stay in the album). */
+    async removeFromAlbum(id, ids) {
+        this.assertOpen();
+        const gone = new Set((ids || []).map(String));
+        await this.appsMutate('albums', () => this.apps.change(id, row => { row.photos = (Array.isArray(row.photos) ? row.photos : []).filter(x => !gone.has(x)); row.updatedAt = Date.now(); }));
+        return true;
+    }
+    /** The 相簿 one made, in this order (收藏 stays first). */
+    async arrangeAlbums(ids) {
+        this.assertOpen();
+        const rows = await this.listAlbums(), now = Date.now(), place = new Map((ids || []).map((id, i) => [String(id), i + 1]));
+        const moved = rows.filter(row => place.has(row.id) && row.id !== FAVORITES && row.order !== place.get(row.id)).map(row => ({ ...row, order: place.get(row.id), updatedAt: now }));
+        if (moved.length) await this.appsMutate('albums', () => this.apps.put(moved));
+        return true;
+    }
+    /** Photos deleted: no 相簿 lists them any more. */
+    async albumsForget(gone) {
+        const changed = (await this.apps.listFrom('albums:')).filter(row => (row.photos || []).some(id => gone.has(id))).map(row => ({ ...row, photos: row.photos.filter(id => !gone.has(id)), updatedAt: Date.now() }));
+        if (changed.length) await this.appsMutate('albums', () => this.apps.put(changed));
+    }
+
+    // ---------- 論壇 ----------
     /** Runs a change to an app's documents and tells the phone ('forum' or 'peek'). */
     async appsMutate(type, task) {
         this.assertOpen();
@@ -1247,17 +3396,18 @@ export class PhoneBackend {
         this.emit(type, {});
         return result;
     }
-    /** New posts from the board (characters and strangers), with made-up likes and 热度; the oldest go past the limit. */
-    async addForumPosts(posts, { source = 'auto' } = {}) {
+    /** New posts from the board (characters and strangers), with made-up likes and 熱度; the oldest go past the limit. */
+    async addForumPosts(posts, { source = 'auto', autoBatch = '', space = this.cardKey(), save = this.saveKey() } = {}) {
         // The first post the model wrote is shown on top (newest first).
         const now = Date.now(), id = () => crypto.randomUUID();
-        const docs = posts.map((p, i) => cleanForumPost({ ...p, source, space: this.spaceKey(), ...(source === 'me' ? { likes: 0, heat: 1 } : startingHeat(p)) }, id(), now - i * 10, id));
+        const docs = posts.map((p, i) => cleanForumPost({ ...p, source, autoBatch, space, ...(save ? { save } : {}), ...(source === 'me' ? { likes: 0, heat: 1 } : startingHeat(p)) }, id(), now - i * 10, id));
         return this.appsMutate('forum', () => this.apps.put(docs, { keep: FORUM_LIMITS.posts }));
     }
-    async setForumHot(topics) {
+    /** id: the 熱搜 of the card the request was made for (hotId() when it was asked). */
+    async setForumHot(topics, id = this.hotId()) {
         const list = [...new Set((topics || []).map(t => String(t).trim().slice(0, 40)).filter(Boolean))].slice(0, FORUM_LIMITS.hot);
         if (!list.length) return [];
-        await this.appsMutate('forum', () => this.apps.put([{ id: this.hotId(), kind: 'forum-hot', at: Date.now(), topics: list }]));
+        await this.appsMutate('forum', () => this.apps.put([{ id, kind: 'forum-hot', at: Date.now(), topics: list }]));
         return list;
     }
     /** Replies added under a post; each one makes it a little hotter. */
@@ -1271,9 +3421,272 @@ export class PhoneBackend {
             post.likes += replies.filter(r => r.from !== 'me').length ? Math.round(Math.random() * 6) : 0;
         }));
     }
-    // ---------- 查手机 ----------
-    /** A character's phone as the model made it up; replaces the earlier one of the same person. */
-    async savePeek(snapshot) { const doc = cleanPeek({ ...snapshot, space: this.spaceKey() }, Date.now()); return (await this.appsMutate('peek', () => this.apps.put([doc])))[0]; }
+    // ---------- 衣櫃 (core/wardrobe.js) ----------
+    /** The 衣櫃 here (this card's, with 分區): its clothes and outfits, newest first, and what each one wears; one owner's only. */
+    async wardrobe(owner = '') {
+        this.assertOpen();
+        const here = this.here(), rows = await this.apps.listFrom('wardrobe:');
+        const visible = rows.filter(d => (!owner || d.owner === owner) && (d.kind !== 'wardrobe-wear' || inSpace(d, here)));
+        const newest = (a, b) => b.at - a.at;
+        return { items: visible.filter(d => d.kind === 'wardrobe-item').sort(newest), sets: visible.filter(d => d.kind === 'wardrobe-set').sort(newest),
+            wears: visible.filter(d => d.kind === 'wardrobe-wear'), candidates: visible.filter(d => d.kind === 'wardrobe-candidates'),
+            categories: wardrobeCategories(rows.filter(d => d.kind === 'wardrobe-item'), rows.find(d => d.id === CATEGORY_DOC)?.names) };
+    }
+    async exportWardrobePack(ids) {
+        const picks = Array.isArray(ids) ? new Set(ids) : null;
+        const {items} = await this.wardrobe();
+        return writeWardrobePack(items.filter(item => !picks || picks.has(item.id)), id => this.library.getPhoto(id));
+    }
+    async previewWardrobePack(file) {
+        const {items} = await this.wardrobe();
+        const {summary, plans, revision} = await compareWardrobePack(await readWardrobePack(file), items, id => this.library.getPhoto(id));
+        return {...summary, revision, names:plans.filter(row => row.action === 'conflicts').map(row => row.item.name)};
+    }
+    async importWardrobePack(file, {overwrite = false, expected} = {}) {
+        const {items} = await this.wardrobe();
+        const {summary, plans, revision} = await compareWardrobePack(await readWardrobePack(file), items, id => this.library.getPhoto(id));
+        if (expected && expected.revision !== revision) throw Error('衣櫃內容已變化，請重新預覽');
+        const selected = plans.filter(plan => plan.action === 'added' || overwrite && plan.action === 'conflicts');
+        if (!selected.length) return {added:0, replaced:0};
+        const photos = [], docs = [], ids = new Set(items.map(item => item.id));
+        try {
+            for (const plan of selected) {
+                const {item, photo, photos: packed, prior, action} = plan, now = Date.now();
+                const blobs = Array.isArray(packed) && packed.length ? packed : photo ? [photo] : [];
+                const createdIds = [];
+                for (const [idx, blob] of blobs.entries()) {
+                    const created = await this.library.addPhoto({name:'衣櫃-' + item.name + (idx ? '-' + (idx + 1) : ''), blob});
+                    photos.push(created.id);
+                    createdIds.push(created.id);
+                }
+                const id = action === 'conflicts' || !ids.has(item.id) ? item.id : undefined;
+                const old = action === 'conflicts' ? prior : null;
+                docs.push(cleanItem({...item, id, owner:old?.owner || item.owner, space:old?.space, save:old?.save, at:old?.at || now, updatedAt:now, photoId:createdIds[0] || '', photoIds:createdIds}));
+            }
+            await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item'], rows => {
+                const live = new Map(rows.map(row => [row.id, row]));
+                for (const plan of selected) {
+                    const row = live.get(plan.item.id);
+                    if (JSON.stringify(row) !== JSON.stringify(plan.prior)) throw Error('衣櫃內容已變化，請重新預覽');
+                }
+                if (rows.filter(row => row.owner === 'shared').length + docs.filter(row => row.owner === 'shared' && !live.has(row.id)).length > WARDROBE_LIMITS.items) throw Error('通用衣櫃的儲存數量已滿');
+                for (const doc of docs) {
+                    if (live.has(doc.id) && !selected.some(row => row.action === 'conflicts' && row.item.id === doc.id)) throw Error('衣物編號發生衝突，請重試');
+                    live.set(doc.id, doc);
+                }
+                return [...live.values()];
+            }));
+        } catch (error) {
+            await Promise.allSettled(photos.map(id => this.library.deletePhoto(id)));
+            throw error;
+        }
+        if (photos.length) {
+            for (const id of photos) this.thumbSoon(id);
+            this.emit('library', {collection:'photos'});
+        }
+        return {added:selected.filter(row => row.action === 'added').length, replaced:overwrite ? summary.conflicts : 0};
+    }
+    async wardrobeStory(key, value) {
+        const id = 'wardrobe:story:' + String(key || '').slice(0, 800);
+        if (!key) return false;
+        if (value === undefined) return (await this.apps.get(id))?.enabled === true;
+        const now = Date.now(), enabled = value === true;
+        await this.appsMutate('wardrobe', () => this.apps.put([{id, kind:'wardrobe-story', enabled, at:now, updatedAt:now}]));
+        return enabled;
+    }
+    async editWardrobeCategory({old = '', name = '', remove = false, deleteItems = false, expectedCount, order} = {}) {
+        const before = categoryName(old), after = categoryName(name);
+        const sorting = Array.isArray(order);
+        if (!sorting && (remove ? !before : !after)) throw Error('請填寫有效的分類名稱');
+        let gone = [];
+        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item','wardrobe-categories'], rows => {
+            const items = rows.filter(row => row.kind === 'wardrobe-item'), saved = rows.find(row => row.id === CATEGORY_DOC);
+            const names = wardrobeCategories(items, saved?.names);
+            const now = Date.now();
+            const categoryDoc = names => ({id:CATEGORY_DOC, kind:'wardrobe-categories', names, at:saved?.at || now, updatedAt:now});
+            if (sorting) {
+                const requested = new Set(order);
+                if (order.length !== names.length || requested.size !== names.length || names.some(name => !requested.has(name))) {
+                    throw Error('分類已變化，請重新開啟管理分類');
+                }
+                return [categoryDoc(order), ...items];
+            }
+            if (before && !names.includes(before)) throw Error('這個分類已不存在');
+            if (!remove && before !== after && names.includes(after)) throw Error('已有同名分類');
+            if (remove && after && (!names.includes(after) || before === after)) throw Error('請選擇其他分類');
+            const affected = before ? items.filter(item => item.category === before) : [];
+            if (deleteItems && (!remove || affected.length !== expectedCount)) throw Error('分類下的衣物已變化，請重新確認');
+            gone = deleteItems ? affected : [];
+            const next = remove ? names.filter(value => value !== before) : before ? names.map(value => value === before ? after : value) : [...names, after];
+            return [categoryDoc(next),
+                ...items.filter(row => !gone.includes(row)).map(row => before && row.category === before ? {...row, category:after, updatedAt:now} : row)];
+        }));
+        if (gone.length) this.noteGone('wardrobe', gone.map(row => row.id), Math.max(...gone.map(row => row.updatedAt || 0)));
+        return (await this.wardrobe()).categories;
+    }
+    async setWardrobeCandidate(owner, id, on) {
+        const key = String(owner || ''), [ref] = candidateRefs([id]);
+        if (!/^(?:me|role:.{1,40})$/.test(key) || !ref) throw Error('請選擇衣物和角色');
+        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item', 'wardrobe-set', 'wardrobe-candidates'], rows => {
+            const item = rows.find(row => row.id === ref);
+            if (on && (!item || item.owner !== key && !(item.kind === 'wardrobe-item' && item.shared))) throw Error('這個角色無法使用該衣物');
+            const docId = 'wardrobe:candidates:' + key, prior = rows.find(row => row.id === docId), now = Date.now();
+            const refs = new Set(candidateRefs(prior?.refs));
+            if (on) refs.add(ref); else refs.delete(ref);
+            return [...rows.filter(row => row.id !== docId), {id:docId, kind:'wardrobe-candidates', owner:key, refs:[...refs], at:prior?.at || now, updatedAt:now}];
+        }));
+    }
+    /** A piece of clothing, new or changed (kept where it was made: its card, with 分區). */
+    async saveWardrobeItem(item) {
+        this.assertOpen();
+        const old = item?.id ? await this.apps.get(item.id) : null;
+        if (old) return this.appsMutate('wardrobe', () => this.apps.change(old.id, row => {
+            if (row.kind !== 'wardrobe-item') throw Error('這件單品已經不在衣櫃裡');
+            const photos = nextWardrobePhotos(row, item);
+            const doc = cleanItem({...row, ...item, photoId: photos[0] || '', photoIds: photos, id:row.id, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
+            if (!sameWardrobeDrawing(doc, row) && !item.keepNaiTags) {
+                if (!item.naiTags || item.naiTags === row.naiTags) delete doc.naiTags;
+                delete row.naiTags;
+            }
+            if (!doc.naiTags) delete row.naiTags;
+            if (!doc.photoId) delete row.photoId;
+            if (!doc.photoIds) delete row.photoIds;
+            if (!doc.shared) delete row.shared;
+            Object.assign(row, doc);
+        }));
+        const doc = cleanItem({...this.spaceTag(), ...item, updatedAt:Date.now()});
+        if ((await this.wardrobe(doc.owner)).items.length >= WARDROBE_LIMITS.items) throw Error(`一個人的衣櫃最多放 ${WARDROBE_LIMITS.items} 件`);
+        return (await this.appsMutate('wardrobe', () => this.apps.put([doc])))[0];
+    }
+    /** Save only the drawing fields, against the clothing description that was sent to the model. */
+    async updateWardrobeDrawing(item, {naiTags, photoId}) {
+        this.assertOpen();
+        try {
+            return await this.appsMutate('wardrobe', () => this.apps.change(item.id, row => {
+                if (row.kind !== 'wardrobe-item' || !sameWardrobeDrawing(item, row) || (photoId && row.photoId !== item.photoId)) {
+                    throw Object.assign(Error('單品在出圖期間已修改'), {code:'WARDROBE_CHANGED'});
+                }
+                if (naiTags) row.naiTags = naiTags.trim().slice(0, 3000);
+                if (photoId) {
+                    const photos = nextWardrobePhotos(row, {photoId});
+                    row.photoId = photos[0];
+                    if (photos.length > 1) row.photoIds = photos;
+                    else delete row.photoIds;
+                }
+                row.updatedAt = Date.now();
+            }));
+        } catch (error) {
+            if (error.code === 'MISSING' || error.code === 'WARDROBE_CHANGED') return null;
+            throw error;
+        }
+    }
+    /** An outfit kept (存成一套). */
+    async saveWardrobeSet(set) {
+        this.assertOpen();
+        if (set?.id) return this.appsMutate('wardrobe', () => this.apps.change(set.id, row => {
+            if (row.kind !== 'wardrobe-set') throw Error('這套搭配已經不在了');
+            const photos = nextWardrobePhotos(row, set);
+            const saved = cleanSet({...row, ...set, photoId: photos[0] || '', photoIds: photos, id:row.id, owner:row.owner, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
+            Object.assign(row, saved);
+            if (!saved.photoId) delete row.photoId;
+            if (!saved.photoIds) delete row.photoIds;
+            if (!saved.tags) delete row.tags;
+        }));
+        const doc = cleanSet({...this.spaceTag(), ...set, updatedAt:Date.now()});
+        if ((await this.wardrobe(doc.owner)).sets.length >= WARDROBE_LIMITS.sets) throw Error(`一個人最多存 ${WARDROBE_LIMITS.sets} 套`);
+        return (await this.appsMutate('wardrobe', () => this.apps.put([doc])))[0];
+    }
+    /** Clothes or outfits taken out (their photos stay in the album). */
+    async deleteWardrobe(ids) {
+        this.assertOpen();
+        const list = [...new Set((ids || []).map(String).filter(id => /^wardrobe:(?:item|set):/.test(id)))];
+        if (!list.length) return false;
+        await this.appsMutate('wardrobe', async () => {
+            const rows = await Promise.all(list.map(id => this.apps.get(id)));
+            await this.apps.removeMany(list);
+            this.noteGone('wardrobe', list, Math.max(0, ...rows.map(row => row?.updatedAt || 0)));
+        });
+        return true;
+    }
+    /** What someone wears now: put on from the phone (told to the next story reply, once) or changed by the story. One a
+     *  person here: what they wore before (here, also from another card while 分區 is off) is taken off. */
+    async setWardrobeWear({ owner, text, items, setId, tags, pieces, layering, from = 'phone', remove }) {
+        this.assertOpen();
+        const here = this.here(), tag = this.spaceTag(), key = this.spaceKey();
+        let saved, gone = [];
+        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-wear'], rows => {
+            const previous = rows.filter(row => row.owner === owner && inSpace(row, here)).sort((a,b) => b.at-a.at);
+            if (remove) {
+                const current = previous[0];
+                if (!current?.items?.includes(remove)) { saved = current; return rows; }
+                items = current.items.filter(id => id !== remove);
+                pieces = (current.pieces || []).filter(piece => piece.itemId !== remove);
+                text = pieces.map(piece => piece.description).join('；');
+                setId = undefined;
+                tags = undefined;
+                layering = '';
+            }
+            saved = cleanWear({owner, text, items, setId, tags, pieces, layering, from, pending:from !== 'story', ...tag, key});
+            if (!saved && !remove && !/^(?:me|role:.{1,40})$/.test(owner)) throw Error('先選一個角色');
+            if (!saved && !remove && from !== 'story') throw Error('先寫一下穿什麼');
+            gone = previous.filter(row => row.id !== saved?.id);
+            const oldIds = new Set(previous.map(row => row.id));
+            return [...rows.filter(row => !oldIds.has(row.id)), ...(saved ? [saved] : [])];
+        }));
+        if (gone.length) this.noteGone('wardrobe', gone.map(row => row.id), Math.max(...gone.map(row => row.updatedAt || 0)));
+        return saved || null;
+    }
+    /** 脫下: no longer told anything about. */
+    async clearWardrobeWear(owner) {
+        this.assertOpen();
+        const ids = (await this.wardrobe(String(owner || '') || '-')).wears.map(w => w.id);
+        if (!ids.length) return false;
+        await this.appsMutate('wardrobe', () => this.apps.removeMany(ids));
+        this.noteGone('wardrobe', ids);
+        return true;
+    }
+    /** The outfits put on and not yet told, for the story reply starting now: told, so no longer pending (still worn;
+     *  the told copy is the newer one when two devices meet). */
+    async takeWardrobeWear() {
+        this.assertOpen();
+        const here = this.here();
+        let pending = [];
+        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-wear'], rows => {
+            pending = rows.filter(row => row.pending && inSpace(row, here));
+            return rows.map(row => pending.includes(row) ? {...row, pending:false, updatedAt:Date.now()} : row);
+        }));
+        return pending;
+    }
+    // ---------- 小劇場 (core/generator.js) ----------
+    /** The 小劇場 kept here (this card's, with 分區), newest first. */
+    async theaters() {
+        this.assertOpen();
+        const here = this.here();
+        return (await this.apps.listFrom('theater:')).filter(d => d.kind === 'theater' && inSpace(d, here)).sort((a, b) => b.at - a.at);
+    }
+    /** A 小劇場 kept (where it was written: its card, with 分區); the oldest go past the limit. */
+    async saveTheater(doc) {
+        this.assertOpen();
+        const old = doc?.id ? await this.apps.get(doc.id) : null;
+        const kept = cleanTheater({ ...(old || this.spaceTag()), ...doc, ...(old ? { at: old.at, space: old.space, save: old.save } : {}) });
+        const all = (await this.apps.listFrom('theater:')).filter(d => d.kind === 'theater' && d.id !== kept.id).sort((a, b) => b.at - a.at);
+        const gone = all.slice(GENERATOR_LIMITS.theaters - 1).map(d => d.id);
+        const [saved] = await this.appsMutate('theater', async () => { if (gone.length) await this.apps.removeMany(gone); return this.apps.put([kept]); });
+        if (gone.length) this.noteGone('theater', gone);
+        return saved;
+    }
+    async deleteTheater(ids) {
+        this.assertOpen();
+        const list = [...new Set((ids || []).map(String).filter(id => /^theater:/.test(id)))];
+        if (!list.length) return false;
+        await this.appsMutate('theater', () => this.apps.removeMany(list));
+        this.noteGone('theater', list);
+        return true;
+    }
+    // ---------- 查手機 ----------
+    /** A character's phone as the model made it up; replaces the earlier one of the same person. space: the card it was
+     *  looked at under (spaceKey() when the look began; the tavern may have moved to another card while it was written). */
+    async savePeek(snapshot, space = this.spaceKey()) { const doc = cleanPeek({ ...snapshot, space }, Date.now()); return (await this.appsMutate('peek', () => this.apps.put([doc])))[0]; }
 
     /** Runs a change to the moments and tells the phone. */
     async momentsMutate(task) {
@@ -1284,22 +3697,264 @@ export class PhoneBackend {
     }
     async chatMutate(threadId, task) {
         this.assertOpen();
-        const result = await task();
-        this.emit('chat', { threadId });
+        this.assertSpaceReady();
+        const valid = this.spaceGuard(), here = this.here();
+        // Shared mode needs no membership read: keep its original write/read ordering and cost.
+        const thread = threadId && here ? await this.chats.get(threadId) : null;
+        if (!valid()) throw Object.assign(Error('酒館聊天已切換，這次操作沒有繼續'), {name: 'AbortError'});
+        if (threadId && here && (!thread || !inSpace(thread, here))) throw Error('這段聊天不在當前手機分區');
+        const result = await task(thread);
+        if (valid()) this.emit('chat', { threadId });
         return result;
     }
-    speak() { return speechRemoved(); }
-    /** Album photos made by the drawing app or in-text pictures (named NovelAI-<seed>.png / chat-<seed>.png). */
-    async generatedPhotos() {
-        const rows = (await this.library.listPhotos()).filter(row => /^(?:NovelAI|chat)-\d+\.png$/.test(row.name));
-        return { count: rows.length, bytes: rows.reduce((n, row) => n + (row.size || 0), 0), ids: rows.map(row => row.id) };
+    /** Messages that left a chat other than by 刪除 (a round replaced, a version switched): gone for the sync too, and the
+     *  memory follows, as when they are deleted. */
+    async #chatLeft(threadId, before, after) {
+        const kept = new Set((after?.messages || []).map(m => m.id));
+        this.noteGone('chats', (before?.messages || []).filter(m => !kept.has(m.id)).map(m => `${threadId}/${m.id}`));
+        await this.memoryAfterDelete(threadId, before, after).catch(() => {});
     }
-    async deleteGeneratedPhotos() {
-        const { ids } = await this.generatedPhotos();
-        for (const id of ids) await this.library.deletePhoto(id);
+    /** 重新回覆 came back: the chat's last round gives way to these messages (core/chats.js replaceRound). */
+    async replaceChatRound(threadId, after, messages, options) {
+        const before = await this.chats.get(threadId), saved = await this.chats.replaceRound(threadId, after, messages, options);
+        await this.#chatLeft(threadId, before, saved);
+        return saved;
+    }
+    /** Another version of the chat's last round shows (core/chats.js showRound). */
+    chatShowVersion(threadId, index) {
+        return this.chatMutate(threadId, async () => {
+            const before = await this.chats.get(threadId), after = await this.chats.showRound(threadId, index);
+            await this.#chatLeft(threadId, before, after);
+            return after;
+        });
+    }
+    // ---------- 刪好友 ----------
+    /** The private chat with `name` on this card (made when there is none yet). */
+    async dmThread(name) {
+        this.assertSpaceReady();
+        const valid = this.spaceGuard(), here = currentDm(await this.threads(), name);
+        if (!valid()) throw Object.assign(Error('酒館聊天已切換，這次操作沒有繼續'), {name: 'AbortError'});
+        return here || this.chats.create({ type: 'dm', members: [name], ...this.spaceTag() });
+    }
+    /** The user deletes a contact: the chat is put away (kept), and what they send meanwhile becomes 好友申請. */
+    async unfriend(name) {
+        this.assertOpen();
+        if (!this.contacts().some(c => c.name === name)) throw Error(`聯絡人裡沒有「${name}」`);
+        const thread = await this.dmThread(name);
+        const saved = await this.chats.update(thread.id, { friend: { by: 'me', at: Date.now(), requests: [] }, pinned: false });
+        this.emit('chat', { threadId: thread.id, friend: true });
+        return saved;
+    }
+    /** Adds a deleted contact back: the chat comes back, with the 好友申請 they sent in it. */
+    async refriend(threadId) {
+        this.assertOpen();
+        const thread = await this.chats.get(threadId);
+        if (thread?.friend?.by !== 'me') throw Error('TA 已經是你的好友了');
+        const name = thread.members[0], requests = thread.friend.requests || [];
+        await this.chats.append(threadId, [{ from: 'me', kind: 'system', text: `你已添加了${name}，現在可以開始聊天了` }, ...requests.map(r => ({ from: name, kind: 'text', text: r.text }))], { read: true });
+        const saved = await this.chats.update(threadId, { friend: null, befriended: Date.now() });
+        this.emit('chat', { threadId, friend: true });
+        return saved;
+    }
+    /** A 好友申請 from a contact the user deleted or blocked (kept until the user answers it). */
+    async friendRequest(threadId, texts, receipt = '') {
+        this.assertOpen();
+        const saved = await this.chats.addRequest(threadId, texts, receipt);
+        this.emit('chat', { threadId, friend: true, request: true });
+        return saved;
+    }
+    /** 黑名單: the user blocks a contact. The chat stays; what they send meanwhile is held (攔截記錄), a 好友申請 waits. */
+    async blockContact(name) {
+        this.assertOpen();
+        if (!this.contacts().some(c => c.name === name)) throw Error(`聯絡人裡沒有「${name}」`);
+        const thread = await this.dmThread(name);
+        if (thread.blocked) return thread;
+        await this.chats.update(thread.id, { blocked: { at: Date.now(), held: [], requests: [] } });
+        const saved = await this.chats.append(thread.id, [{ from: 'me', kind: 'system', text: `你已把${name}加入黑名單` }], { read: true });
+        this.emit('chat', { threadId: thread.id, friend: true });
+        return saved;
+    }
+    /** Out of the 黑名單: what was held was never delivered and goes with it. */
+    async unblockContact(threadId) {
+        this.assertOpen();
+        const thread = await this.chats.get(threadId);
+        if (!thread?.blocked) throw Error('TA 不在黑名單裡');
+        await this.chats.update(threadId, { blocked: null });
+        const saved = await this.chats.append(threadId, [{ from: 'me', kind: 'system', text: `你已把${thread.members[0]}移出黑名單` }], { read: true });
+        this.emit('chat', { threadId, friend: true });
+        return saved;
+    }
+    /** What a blocked contact sends: into the 攔截記錄 only. */
+    async holdMessages(threadId, items, receipt = '') {
+        this.assertOpen();
+        const saved = await this.chats.hold(threadId, items, receipt);
+        this.emit('chat', { threadId, held: true });
+        return saved;
+    }
+    /**
+     * A 好友申請 answered (from someone the user deleted or blocked). Accepted: friends again and out of the 黑名單, the
+     * 申請 put in the chat; turned down: the 申請 go, and the story is told (refused) while they stay apart.
+     */
+    async answerFriendRequest(threadId, accept, options) {
+        return this.chatMutate(threadId, () => this.chats.answerFriendRequest(threadId, accept, options));
+    }
+    /** The user's messages to someone who deleted them: sent, then refused with the usual note. */
+    async appendChat(id, messages, options) {
+        return this.chatMutate(id, async thread => {
+            thread ||= await this.chats.get(id);
+            let saved = await this.chats.append(id, messages, options);
+            if (thread?.friend?.by === 'them' && messages.some(m => m?.from === 'me' && m.kind !== 'system')) {
+                const name = thread.members[0];
+                saved = await this.chats.append(id, [{ from: 'me', kind: 'system', text: `訊息已發出，但被對方拒收了。${name}開啟了好友驗證，你還不是TA的好友。請先發送好友申請，對方通過後才能聊天。` }], { read: true });
+            }
+            return saved;
+        });
+    }
+    // Tavern Pocket: no voice dubbing.
+    async retakeVoice() { return speechRemoved(); }
+    speak() { return speechRemoved(); }
+    /**
+     * Album photos the phone drew, by where they were drawn (told apart by the name generateImage gives them):
+     * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos are not here.
+     */
+    async generatedPhotos() {
+        const kept = await this.appPhotoIds();
+        const rows = await this.library.listPhotos(), sources = {}, all = [];
+        for (const [key, label, pattern] of DRAWN_SOURCES) {
+            const mine = rows.filter(row => !kept.has(row.id) && pattern.test(row.name || ''));
+            sources[key] = { label, count: mine.length, bytes: mine.reduce((n, row) => n + (row.size || 0), 0), ids: mine.map(row => row.id) };
+            all.push(...mine);
+        }
+        return { count: all.length, bytes: all.reduce((n, row) => n + (row.size || 0), 0), ids: all.map(row => row.id), sources };
+    }
+    /**
+     * Deletes the drawn photos of the given sources (all when none are given). Whatever showed them lets go: a 朋友圈
+     * post's picture and a 查手機 photo go back to «not drawn» (they can be drawn again), an avatar or a chat background
+     * that used one goes back to the default.
+     */
+    async deleteGeneratedPhotos(sources = null) {
+        const found = await this.generatedPhotos();
+        const keys = Array.isArray(sources) && sources.length ? sources.filter(k => found.sources[k]) : Object.keys(found.sources);
+        const gone = new Set(keys.flatMap(k => found.sources[k].ids));
+        for (const id of gone) await this.library.deletePhoto(id);
+        this.noteGone('photos', [...gone]);
+        if (gone.size) await this.#forgetPhotos(gone);
         this.emit('library', { collection: 'photos' });
         this.emit('phone', { preferences: await this.getPhone() });
-        return ids.length;
+        return gone.size;
+    }
+    /** A photo's small picture for grids: the kept one, else made from the photo now and kept (core/thumbnail.js).
+     *  null when the photo is gone or cannot be read; the grid then shows the photo itself. */
+    photoThumb(id) {
+        const job = this.#thumbs.then(async () => {
+            if (this.closed) return null;
+            const kept = await this.library.getThumb?.(id);
+            if (kept) return kept.blob;
+            // nothing here can read a picture (not a browser): the grid shows the photo itself
+            if (typeof createImageBitmap !== 'function') return null;
+            const photo = await this.library.getPhoto(id);
+            if (!photo?.blob) return null;
+            const made = await makeThumb(photo.blob);
+            if (!this.closed) await this.library.saveThumb?.(id, made);
+            return made.blob;
+        }).catch(() => null);
+        this.#thumbs = job;
+        return job;
+    }
+    /** A new photo gets its small picture a moment later, in the background. */
+    thumbSoon(id) { if (id && typeof createImageBitmap === 'function') setTimeout(() => this.photoThumb(id), 400); }
+    /** A photo's middle-sized picture for chat bubbles, posts and the 今天 widget (core/thumbnail.js): the kept one, else
+     *  null, and the photo itself shows. One not made yet is made when the page is idle, for next time (making it on the
+     *  spot would hold the bubble back); a photo hardly bigger, or one that moves, needs none. */
+    async photoPreview(id) {
+        if (this.closed) return null;
+        const kept = await this.library.getPreview?.(id).catch(() => null);
+        if (kept) return kept.blob || null;
+        this.#previewSoon(id);
+        return null;
+    }
+    #previewSoon(id) {
+        if (!id || typeof createImageBitmap !== 'function' || this.#previewing.has(id)) return;
+        this.#previewing.add(id);
+        const idle = () => new Promise(resolve => typeof requestIdleCallback === 'function' ? requestIdleCallback(() => resolve(), { timeout: 2000 }) : setTimeout(resolve, 50));
+        this.#previews = this.#previews.then(idle).then(async () => {
+            if (this.closed || await this.library.getPreview?.(id)) return;
+            const photo = await this.library.getPhoto(id);
+            if (!photo?.blob) return;
+            const made = await makePreview(photo.blob);
+            if (!this.closed) await this.library.savePreview?.(id, made);
+        }).catch(() => {}).finally(() => this.#previewing.delete(id));
+    }
+    /** 壓縮舊圖: the album's PNGs not made smaller yet, saved more than `days` days ago (0: all), leaving out the ones the
+     *  phone shows as wallpaper, an icon, an avatar or the chat background. {photos: [{id, name, size}], count, bytes}. */
+    async packablePhotos(days = 0) {
+        this.assertOpen();
+        const phone = await this.getPhone(), chat = this.getState().chat || {};
+        const shown = a => a?.kind === 'photo' ? a.photoId : null;
+        const used = new Set([shown(phone.wallpaper), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
+        const before = Date.now() - Math.max(0, Number(days) || 0) * 864e5;
+        const rows = (await this.library.listPhotos()).filter(r => r.type === 'image/png' && !r.packed && r.packTried !== r.size && !used.has(r.id) && (!days || (r.createdAt || 0) <= before));
+        return { photos: rows.map(({ id, name, size }) => ({ id, name, size })), count: rows.length, bytes: rows.reduce((n, r) => n + (r.size || 0), 0) };
+    }
+    /** Makes these photos smaller one by one (core/thumbnail.js packPicture); ones not worth it stay as they are (and are
+     *  not offered again).
+     *  {count, skipped, before, after} (bytes of the ones made smaller). */
+    async packPhotos(ids) {
+        this.assertOpen();
+        if (typeof createImageBitmap !== 'function') throw Error('這裡壓縮不了圖片，請在瀏覽器裡開啟小手機');
+        let count = 0, skipped = 0, before = 0, after = 0;
+        for (const id of ids) {
+            if (this.closed) break;
+            const photo = await this.library.getPhoto(id);
+            if (!photo?.blob || photo.packed) continue;
+            const small = await packPicture(photo.blob).catch(() => null);
+            if (small && await this.library.packPhoto(id, small)) { count++; before += photo.size; after += small.size; } else { skipped++; await this.library.packPhoto(id, null).catch(() => {}); }
+        }
+        if (count) this.emit('library', { collection: 'photos' });
+        return { count, skipped, before, after };
+    }
+    async #forgetPhotos(gone) {
+        await this.albumsForget(gone);
+        let posts = 0;
+        for (const post of await this.moments.list()) {
+            if (![post.photoId, ...(post.imageVersions || [])].some(id => gone.has(id))) continue;
+            const imageVersions = [...new Set([...(post.imageVersions || []), post.photoId].filter(id => id && !gone.has(id)))];
+            const photoId = gone.has(post.photoId) ? imageVersions.at(-1) || '' : post.photoId;
+            await this.moments.setImage(post.id, photoId ? { photoId, imageVersions } : post.imageTags ? { photoId: '', imageVersions, imageState: 'failed', imageNote: '配圖已清理' } : { photoId: '', imageVersions });
+            posts++;
+        }
+        if (posts) this.emit('moments', {});
+        // Account-wide reference maintenance, not a user edit in the current chat.
+        // Only threads referencing deleted photos are changed, including reply versions.
+        for (const threadId of await this.chats.forgetPhotos([...gone])) this.emit('chat', {threadId});
+        const versionsOf = picture => [...new Set([...(picture?.imageVersions || []), picture?.photoId].filter(Boolean))];
+        const referencesGone = picture => versionsOf(picture).some(id => gone.has(id));
+        const snaps = (await this.apps.list('peek')).filter(doc => [...(doc.photos || []), doc.wallpaper].some(referencesGone));
+        const strip = picture => {
+            if (!referencesGone(picture)) return picture;
+            const {photoId, imageVersions, state, note, ...rest} = picture;
+            const kept = versionsOf(picture).filter(id => !gone.has(id));
+            const current = gone.has(photoId) ? kept.at(-1) : photoId;
+            return {...rest, ...(kept.length ? {imageVersions: kept} : {}), ...(current ? {photoId: current, state: 'done'} : {})};
+        };
+        if (snaps.length) await this.appsMutate('peek', () => this.apps.put(snaps.map(doc => ({ ...doc, photos: (doc.photos || []).map(strip), ...(doc.wallpaper ? { wallpaper: strip(doc.wallpaper) } : {}) }))));
+        const wardrobeRows = (await this.apps.listFrom('wardrobe:')).filter(row =>
+            (row.kind === 'wardrobe-item' || row.kind === 'wardrobe-set') && wardrobePhotos(row).some(id => gone.has(id)));
+        if (wardrobeRows.length) {
+            const now = Date.now();
+            await this.appsMutate('wardrobe', () => this.apps.put(wardrobeRows.map(row => {
+                const kept = wardrobePhotos(row).filter(id => !gone.has(id));
+                const copy = { ...row, updatedAt: now };
+                if (kept.length) copy.photoId = kept[0]; else delete copy.photoId;
+                if (kept.length > 1) copy.photoIds = kept; else delete copy.photoIds;
+                return copy;
+            })));
+        }
+        const next = this.getState(), avatars = { ...next.chat.avatars };
+        let changed = false;
+        for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
+        if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
+        if (changed) { next.chat.avatars = avatars; this.save(next); }
     }
     /** The shared cloud queue from the drawing settings, or null when it is off or incomplete. */
     cloudQueue() {
@@ -1340,20 +3995,25 @@ export class PhoneBackend {
         const next = this.getState();
         next.connections.fish.params.references = next.connections.fish.params.references.filter(reference => reference.audio !== id);
         next.connections.mimo.params.samples = next.connections.mimo.params.samples.filter(sample => sample.audio !== id);
+        for (const voice of [next.connections.custom?.params, ...(next.connections.custom?.configs?.presets || []).map(p => p.params)].flatMap(p => p?.voices || [])) if (voice.ref_file === id) voice.ref_file = '';
         this.save(next); await this.library.deleteReference(id); this.providers.references.delete(id);
+        this.noteGone('references', [id]);
     }
     getEngineSchema(engine, connection = this.settings.connections[engine]) {
         engineCheck(engine); modelCheck(engine, connection.model);
         const current = clone(connection); TTSParameters.normalize(engine, current);
         const catalog = clone(TTSParameters.catalogs[engine]);
-        catalog.models = catalog.models.map(id => ({ id, supported: id !== 'drama-3-preview', reason: id === 'drama-3-preview' ? '尚未接入 Fish 兼容通道' : '' }));
+        catalog.models = engine === 'custom' ? catalog.models.map(id => ({id, supported:true, reason:''})) : mergeVoiceModels(engine, catalog.models, this.providers.modelCache?.get(engine)?.models || [], current.model);
+        // Models only on Fish's own /v1/tts: without a relay they go through the tavern's proxy, which must be on.
+        const native = engine === 'fish' && TTSParameters.fishBase(current) === FISH_API ? catalog.models.filter(m => TTSParameters.fishNative({ ...current, model: m.id })).map(m => m.id) : [];
+        catalog.modelNote = native.length && tauriTavern() ? `${native.join('、')} 現在只在 Fish 自己的介面上，網頁不能直接呼叫。TauriTavern 現在還沒有酒館的轉發功能，要在下面的「中轉」裡填一個 Fish 格式的中轉才能用這個模型；TauriTavern 以後加上轉發，或者 Fish 把它放進網頁能用的介面，就不用中轉了。` : native.length ? `${native.join('、')} 現在只在 Fish 自己的介面上，網頁不能直接呼叫，要借酒館轉發：在酒館的 config.yaml 裡把 enableCorsProxy 改成 true，然後重啟酒館（用中轉的不用改）。Fish 把它放進網頁能用的介面以後會自動直連。` : '';
         catalog.groups = catalog.groups.map(group => ({ ...group, fields: group.fields.map(field => ({
             ...field, ...(field.type === 'select' ? { options: TTSParameters.allowed(engine, field, current) } : {}),
             unavailable: TTSParameters.unavailable(engine, field, current),
-            ...(field.key === 'references' ? { help: '参考音频保存在当前浏览器，按酒馆账户隔离。' } : {}),
-            ...(field.key === 'samples' ? { help: '上传 mp3 或 wav（编码后不超过 10 MB），起个名字，角色的音色填这个名字。保存在当前浏览器，按酒馆账户隔离。' } : {}),
+            ...(field.key === 'references' ? { help: '參考音訊儲存在當前瀏覽器，按酒館賬戶隔離。' } : {}),
+            ...(field.key === 'samples' ? { help: '上傳 mp3 或 wav（編碼後不超過 10 MB），起個名字，角色的音色填這個名字。儲存在當前瀏覽器，按酒館賬戶隔離。' } : {}),
         })) }));
-        return { engine, ...catalog, connection: current, tags: TTSParameters.tags(engine, current.model), tagNote: TTSParameters.tagNote(engine, current.model), sounds: current.model === 's1' && engine === 'fish' ? [...TTSParameters.vocab.FISH_S1_TONES, ...TTSParameters.vocab.FISH_S1_SOUNDS] : [], sourceDate: '2026-09-30' };
+        return { engine, ...catalog, connection: current, tags: TTSParameters.tags(engine, current.model), tagNote: TTSParameters.tagNote(engine, current.model), sounds: current.model === 's1' && engine === 'fish' ? [...TTSParameters.vocab.FISH_S1_TONES, ...TTSParameters.vocab.FISH_S1_SOUNDS] : [], sourceDate: engine==='doubao'?'2026-10-18':'2026-09-30' };
     }
     audioInfo(audio) {
         return { key: audio.key, line: clone(audio.line), route: clone(audio.route), bytes: audio.blob.size, fromCache: audio.fromCache };
@@ -1383,14 +4043,14 @@ export class PhoneBackend {
         const line = prepared?.line || row?.metadata?.line || {};
         const route = prepared?.route || row?.metadata?.route || {};
         if (!route.engine) throw Error('舊版快取缺少角色資訊，請先手動播放這句臺詞再收藏');
-        const favorite = await this.library.saveFavorite({ id: 'audio-' + key, requestKey: key, blob, role: line.role || route.name || '未标注角色', text: line.text || '旧版缓存音频', translation: line.translation || '', engine: route.engine || '', model: route.model || '', voice: route.voice || '' });
+        const favorite = await this.library.saveFavorite({ id: 'audio-' + key, requestKey: key, blob, role: line.role || route.name || '未標註角色', text: line.text || '舊版快取音訊', translation: line.translation || '', engine: route.engine || '', model: route.model || '', voice: route.voice || '' });
         this.emit('library', { collection: 'favorites' });
         return favorite;
     }
     async playFavorite() { return speechRemoved(); }
     audition() { return speechRemoved(); }
     async clearCache() {
-        this.player.stop('缓存已清理'); this.prepared = null;
+        this.player.stop('快取已清理'); this.prepared = null;
         await this.cache.clear(); this.assertOpen(); this.player.played.clear();
         this.emit('library', { collection: 'cache' }); return this.cache.stats();
     }
@@ -1405,28 +4065,87 @@ export class PhoneBackend {
         this.emit('phone', { preferences: { ...phone, theme: this.settings.theme } });
         return { ...phone, theme: this.settings.theme };
     }
+    /** Deletes album photos; whatever showed them lets go (朋友圈 and 查手機 pictures go back to «not drawn»). */
+    async deletePhotos(ids) {
+        const gone = new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean));
+        for (const id of gone) await this.library.deletePhoto(id);
+        this.noteGone('photos', [...gone]);
+        if (gone.size) await this.#forgetPhotos(gone);
+        this.emit('library', { collection: 'photos' });
+        this.emit('phone', { preferences: await this.getPhone() });
+        return gone.size;
+    }
     async mutateLibrary(collection, method, ...args) {
         const result = await this.library[method](...args.map(clone));
+        if (method === 'addPhoto') this.thumbSoon(result?.id);
+        if (method === 'deleteNote') this.noteGone('notes', [args[0]]);
+        if (method === 'deletePhoto') this.noteGone('photos', [args[0]]);
+        if (method === 'deleteBook') this.noteGone('books', [args[0]]);
+        if (method === 'deleteFavorite') this.noteGone('favorites', [args[0]]);
         this.emit('library', { collection });
         if (method === 'deletePhoto') this.emit('phone', { preferences: await this.getPhone() });
         return result;
     }
+    reportDiagnostic(source, detail, level = 'error') {
+        if (this.closed) return;
+        const value = detail && typeof detail.message === 'string' ? {message: detail.message, stack: detail.stack, name: detail.name, ...detail} : detail;
+        const safe = this.requestLog.clean(value), name = String(source || '小手機').slice(0, 80);
+        const signature = JSON.stringify([name, level, safe]);
+        const now = Date.now();
+        if (this.lastDiagnostic?.signature === signature && now - this.lastDiagnostic.at < 1500) return;
+        this.lastDiagnostic = {signature, at: now};
+        const id = this.requestLog.add(name, safe, ['info','warn','error'].includes(level) ? level : 'error');
+        this.requestLog.finish(id, {recorded: true});
+    }
     api() {
         const methods = {
-            getState: () => this.getState(), getSnapshot: () => this.getSnapshot(), save: (next, revision) => this.save(next, revision),
-            updateGeneral: patch => this.updateGeneral(patch), saveRoute: route => this.saveRoute(route), deleteRoute: id => this.deleteRoute(id),
-            switchRouteEngine, validRoleName: name => typeof name === 'string' && !!name.trim() && !isPlaceholderRole(name),
+            listReadingBooks: () => this.bookshelf.list(),
+            getReadingBook: id => this.bookshelf.get(String(id)),
+            readingBookFile: id => this.bookshelf.files.get(String(id)),
+            addReadingBook: (data, blob, cover) => this.bookshelf.add(clone(data), blob, cover),
+            updateReadingBook: (id, patch) => this.bookshelf.update(String(id), clone(patch)),
+            deleteReadingBook: id => this.bookshelf.remove(String(id)),
+            // 多選 (0.9.52): the same on several books — a category, or taking them off the shelf for good.
+            updateReadingBooks: (ids, patch) => this.bookshelf.updateMany(Array.isArray(ids) ? ids.map(String) : [], clone(patch || {})),
+            deleteReadingBooks: ids => this.bookshelf.removeMany(Array.isArray(ids) ? ids.map(String) : []),
+            reportDiagnostic: (source, detail, level) => this.reportDiagnostic(source, detail, level),
+            backupCounts: () => this.backupCounts(), paintChanged: gone => this.paintChanged(clone(gone || [])),
+            ledgerDays: (from, to) => this.ledger.days(from, to), clearLedger: async () => { this.noteGone('ledger', await this.ledger.clear()); },
+            getRequestLogs: () => this.requestLog.list(), clearRequestLogs: () => this.requestLog.clear(),
+            /** 系統提示詞: one block as the user changed it ({enabled?, parts: {key: text}}), or null for the shipped one. */
+            savePromptRule: (id, rule) => {
+                const block = PROMPT_BLOCKS.find(b => b.id === id);
+                if (!block && id !== 'legacy') throw Error('未知提示詞');
+                const next = this.getState(); next.promptRules = {...next.promptRules};
+                if (rule === null) delete next.promptRules[id];
+                else if (!rule || typeof rule !== 'object') throw Error('提示詞格式無效');
+                else next.promptRules[id] = clone(rule);
+                next.promptRules = normalizePromptRules(next.promptRules);
+                this.save(next);
+            },
+            ...songFacade(this), getState: () => this.getState(), readState: () => { this.assertOpen(); return this.settings; }, getSnapshot: () => this.getSnapshot(), save: (next, revision) => this.save(next, revision),
+            updateGeneral: patch => this.updateGeneral(patch), saveNarration: patch => this.saveNarration(patch), saveVn: patch => this.saveVn(patch), vnCast: () => this.vnCast(), vnSpriteRequest: (name, options) => clone(spriteRequest(this.seen, String(name || ''), clone(options || {}))), saveRoute: (route, options) => this.saveRoute(route, clone(options || {})), saveVoicePool: (list, groups = null) => this.saveVoicePool(clone(list), groups === null ? null : clone(groups)), deleteRoute: id => this.deleteRoute(id),
+            switchRouteEngine, cleanAliases, validRoleName: name => typeof name === 'string' && !!name.trim() && !isPlaceholderRole(name),
             saveConnection: (engine, patch) => this.saveConnection(engine, patch),
             savePreset: preset => this.savePreset(preset), deletePreset: id => this.deletePreset(id), selectPreset: id => this.selectPreset(id),
             validatePreset: preset => { try { validatePreset(preset); return ''; } catch (error) { return message(error); } },
-            previewPrompt: preset => this.previewPrompt(preset), promptPlan: () => [], parse: text => this.parse(text),
+            previewPrompt: preset => this.previewPrompt(preset), promptPlan: () => [], rolesHere: () => clone(this.seen.routes), parse: text => this.parse(text),
             voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine),
-            saveDraw: patch => this.saveDraw(patch), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id),
-            drawReady: () => this.drawReady(), drawMissing: () => this.drawMissing(), paidPrompt: () => this.paidPrompt(), comfyCatalog: url => this.comfyCatalog(url), comfyWorkflows: () => this.comfyWorkflows(), comfyWorkflow: name => this.comfyWorkflow(name),
+            setStyleCover: (id, blob) => this.setStyleCover(String(id), blob), clearStyleCover: id => this.clearStyleCover(String(id)),
+            setRoleRef: (id, blob) => this.setRoleRef(String(id), blob), clearRoleRef: id => this.clearRoleRef(String(id)),
+            arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
+            imageConnectionList: engine => this.imageConnectionList(engine), saveImageConnection: (engine, patch) => this.saveImageConnection(engine, patch), selectImageConnection: (engine, id) => this.selectImageConnection(engine, id), deleteImageConnection: (engine, id) => this.deleteImageConnection(engine, id),
+            drawReady: () => this.drawReady(), drawMissing: () => this.drawMissing(), paidPrompt: () => this.paidPrompt(), comfyCatalog: url => this.comfyCatalog(url), comfyClips: options => this.comfyClips(options), comfyWorkflows: () => this.comfyWorkflows(), comfyWorkflow: name => this.comfyWorkflow(name),
+            saveComfyWorkflow: patch => this.saveComfyWorkflow(patch), selectComfyWorkflow: id => this.selectComfyWorkflow(id), deleteComfyWorkflow: id => this.deleteComfyWorkflow(id),
+            comfyLoraInfo: () => this.comfyLoraInfo(), editComfyLoras: change => this.editComfyLoras(clone(change || {})), restoreComfyWorkflow: () => this.restoreComfyWorkflow(),
+            comfyLoras: options => this.comfyLoras(options),
+            naiSuggestTags: (word, options) => this.naiSuggestTags(word, options),
+            comfyNodeSpecs: options => this.comfyNodeSpecs(options), comfyNodeList: () => this.comfyNodeList(), editComfyNodes: change => this.editComfyNodes(clone(change || {})), prepareComfyImport: source => this.prepareComfyImport(source),
+            comfySavedWorkflows: () => this.comfySavedWorkflows(), comfySavedWorkflow: name => this.comfySavedWorkflow(name), comfyRecentRuns: () => this.comfyRecentRuns(), comfyUploadPicture: file => this.comfyUploadPicture(file),
             saveDrawPreset: preset => this.saveDrawPreset(preset), deleteDrawPreset: id => this.deleteDrawPreset(id), previewDrawPrompt: preset => this.previewDrawPrompt(preset),
-            naiSubscription: refresh => this.naiSubscription(refresh), naiProbe: () => this.naiProbe(), fishProbe: speechRemoved,
-            listVibes: () => this.listVibes(), importVibes: (files, options) => this.importVibes(files, clone(options || {})), updateVibe: (id, patch) => this.updateVibe(id, clone(patch || {})), deleteVibe: id => this.deleteVibe(id), deleteVibes: ids => this.deleteVibes([...(ids || [])]), exportVibes: target => this.exportVibes(clone(target || {})), vibePlan: model => clone(this.vibePlan(model || this.settings.draw.params.model)), drawQuote: params => this.drawQuote(params),
-            generateImage: input => this.generateImage(input).then(({ blob, ...result }) => result),
+            naiSubscription: refresh => this.naiSubscription(refresh), naiProbe: () => this.naiProbe(), voiceModels: (engine, connection, refresh) => this.providers.voiceModels(engine, connection || this.settings.connections[engine], refresh), fishCatalog: () => this.providers.fishCatalog(), fishProbe: speechRemoved,
+            listVibes: () => this.listVibes(), compactVibes: () => this.compactVibes(), importVibes: files => this.importVibes(files), updateVibe: (id, patch) => this.updateVibe(id, clone(patch || {})), deleteVibe: id => this.deleteVibe(id), deleteVibes: ids => this.deleteVibes([...(ids || [])]), exportVibes: target => this.exportVibes(clone(target || {})), embedVibes: (target, picture, name) => this.embedVibes(clone(target || {}), picture, name), importPictureVibes: (list, options) => this.importPictureVibes(clone(list || []), clone(options || {})), vibePlan: model => clone(this.vibePlan(model || this.settings.draw.params.model)), drawQuote: (params, extra) => this.drawQuote(params, extra), naiTool: input => this.naiTool(clone(input || {})),
+            generateImage: input => this.generateImage(input).then(({ blob, ...result }) => input?.temporary ? { ...result, blob } : result),
             drawQueue: () => this.drawQueue.list(), cancelDraw: key => this.drawQueue.cancel(key), cancelAllDraws: () => this.drawQueue.cancelAll(),
             cloudQueueError: () => this.drawQueue.remoteError, testCloudQueue: value => this.testCloudQueue(value), newRoomCode: () => newRoomCode(),
             reference: (file, options) => this.reference(file, clone(options || {})), listReferences: () => this.library.listReferences(), deleteReference: id => this.deleteReference(id),
@@ -1435,80 +4154,149 @@ export class PhoneBackend {
             voices: speechRemoved, previewRequest: speechRemoved,
             status: () => this.player.snapshot(), subscribe: listener => this.subscribe(listener), levels: () => this.player.sink.levels(),
             pendingRole: () => this.player.pending, stop: () => this.player.stop(), toggle: () => this.player.toggle(), resume: () => this.player.continuePending(),
-            audition: route => this.audition(route), lineState: line => this.player.lineState(line),
+            customSetList: () => this.customSetList(), saveCustomSet: patch => this.saveCustomSet(clone(patch || {})), selectCustomSet: id => this.selectCustomSet(String(id)), deleteCustomSet: id => this.deleteCustomSet(String(id)),
+            audition: route => this.audition(route), customTest: connection => this.customTest(clone(connection || null)), customReach: address => this.customReach(String(address ?? '')), customDetect: address => this.customDetect(String(address ?? '')), customScan: () => this.customScan(), customFindVoices: params => this.customFindVoices(clone(params || {})), lineState: line => this.player.lineState(line),
             setVolume: value => this.savePhone({ volume: value }), getVolume: () => this.player.getVolume(),
             cacheStats: () => this.cache.stats(), clearCache: () => this.clearCache(), listAudio: () => this.cache.list(),
-            deleteAudio: async key => { if (this.player.requestKey === key) this.player.stop('音频已删除'); if (this.prepared?.key === key) this.prepared = null; await this.cache.remove(key); this.emit('library', { collection: 'cache' }); },
+            deleteAudio: async key => { if (this.player.requestKey === key) this.player.stop('音訊已刪除'); if (this.prepared?.key === key) this.prepared = null; await this.cache.remove(key); this.emit('library', { collection: 'cache' }); },
             latestAudio: () => this.prepared ? this.audioInfo(this.prepared) : null,
             favoriteAudio: key => this.favoriteAudio(key), audioFile: ref => this.audioFile(ref),
             backupParts: () => ({ ...BACKUP_PARTS }), exportBackup: (parts, version, options) => typeof version === 'object' && version ? this.exportBackup(parts, '', version) : this.exportBackup(parts, version, options || {}), inspectBackup: file => this.inspectBackup(file), importBackup: (file, options) => this.importBackup(file, options), listFavorites: query => this.library.listFavorites(query),
             getFavorite: id => this.library.getFavorite(id), playFavorite: id => this.playFavorite(id),
             deleteFavorite: id => this.mutateLibrary('favorites', 'deleteFavorite', id),
             listPhotos: () => this.library.listPhotos(), addPhoto: value => this.mutateLibrary('photos', 'addPhoto', value),
-            getPhoto: id => this.library.getPhoto(id), deletePhoto: id => this.mutateLibrary('photos', 'deletePhoto', id),
+            getPhoto: id => this.library.getPhoto(id), photoThumb: id => this.photoThumb(id), photoThumbs: ids => this.library.getThumbs([...(ids || [])].map(String)), photoPreview: id => this.photoPreview(id), packablePhotos: days => this.packablePhotos(days), packPhotos: ids => this.packPhotos([...(ids || [])].map(String)), deletePhoto: id => this.deletePhotos([id]).then(n => n > 0), deletePhotos: ids => this.deletePhotos(ids),
             listNotes: () => this.library.listNotes(), saveNote: value => this.mutateLibrary('notes', 'saveNote', value), deleteNote: id => this.mutateLibrary('notes', 'deleteNote', id),
-            getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(),
-            generatedPhotos: () => this.generatedPhotos().then(({ count, bytes }) => ({ count, bytes })), deleteGeneratedPhotos: () => this.deleteGeneratedPhotos(),
-            saveMoments: patch => this.saveMoments(clone(patch)), saveCalls: patch => this.saveCalls(clone(patch)),
+            listBooks: () => this.library.listBooks(), getBook: id => this.library.getBook(id), saveBook: (value, options) => this.mutateLibrary('books', 'saveBook', clone(value), clone(options || {})), deleteBook: id => this.mutateLibrary('books', 'deleteBook', id),
+            getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(), storageBudget: () => this.budget.read(),
+            listAlbums: () => this.listAlbums(), favoritePhotoIds: () => this.favoritePhotoIds(), favoritePhotos: (ids, on) => this.favoritePhotos([...(ids || [])], on !== false), saveAlbum: value => this.saveAlbum(clone(value || {})), deleteAlbum: id => this.deleteAlbum(String(id)), addToAlbum: (id, ids) => this.addToAlbum(String(id), [...(ids || [])]), removeFromAlbum: (id, ids) => this.removeFromAlbum(String(id), [...(ids || [])]), arrangeAlbums: ids => this.arrangeAlbums([...(ids || [])]),
+            unkeptPhotos: () => this.unkeptPhotos(), deleteUnkeptPhotos: ids => this.deleteUnkeptPhotos([...(Array.isArray(ids)?ids:[])]),
+            listLooks: () => this.listLooks(), getLook: id => this.apps.get(String(id)), saveLook: look => this.saveLook(look), renameLook: (id, patch) => this.renameLook(String(id), clone(patch || {})), deleteLook: id => this.deleteLook(String(id)), lookFiles: id => this.lookFiles(String(id)),
+            generatedPhotos: () => this.generatedPhotos().then(({ count, bytes, sources }) => ({ count, bytes, sources: Object.fromEntries(Object.entries(sources).map(([k, { ids, ...rest }]) => [k, rest])) })), deleteGeneratedPhotos: sources => this.deleteGeneratedPhotos(sources),
+            saveMoments: patch => this.saveMoments(clone(patch)), saveForum: patch => this.saveForum(clone(patch)), saveCalls: patch => this.saveCalls(clone(patch)),
+            visitWeb: (url, options) => this.visitWeb(String(url || ''), options || {}),
+            searchWeb: (query, options) => this.searchWeb(String(query || ''), options || {}),
+            webAsset: (url, options) => this.webAsset(String(url || ''), options || {}),
+            saveAssistant: patch => this.saveAssistant(patch), assistantThreads: query => this.assistantThreads(query), assistantThread: id => this.assistantThread(id),
+            forkAssistantThread: (id, mid) => this.forkAssistantThread(id, mid),
+            newAssistantThread: () => this.newAssistantThread(), appendAssistantMessage: (id, value, expectedLastId, expectedRevision) => this.appendAssistantMessage(id, value, expectedLastId, expectedRevision),
+            renameAssistantThread: (id, title) => this.renameAssistantThread(id, title),
+            editAssistantMessage: (id, mid, text, expectedText) => this.editAssistantMessage(id, mid, text, expectedText),
+            deleteAssistantMessage: (id, mid) => this.deleteAssistantMessage(id, mid),
+            selectAssistantVariant: (id, mid, selected) => this.selectAssistantVariant(id, mid, selected),
+            deleteAssistantThread: id => this.deleteAssistantThread(id), clearAssistantThread: id => this.clearAssistantThread(id),
+            assistantMemoryBook: id => this.assistantMemoryBook(id),
+            assistantMemoryEdit: (id, nodeId, text) => {
+                const value = String(text ?? '').trim();
+                if (value.length < 2 || value.length > 6000) throw Error('記憶內容請填寫 2–6000 個字元');
+                return this.assistantMemoryRevise(id, book => { const node = book.nodes.find(n => n.id === nodeId); if (!node) throw Error('這條記憶已經不在了'); node.text = value; node.edited = true; return book; });
+            },
+            assistantMemoryRemove: (id, nodeId) => this.assistantMemoryRevise(id, book => removeNode(book, nodeId)),
+            assistantMemoryForget: id => this.assistantMemoryForget(id),
+            goMusicQrSources: id => this.goMusicQrSources(clone(id)), goMusicLogins: id => this.goMusicLogins(clone(id)), goMusicSetCookie: (id, platform, cookie) => this.goMusicSetCookie(clone(id), String(platform), String(cookie ?? '')), goMusicQr: (id, way) => this.goMusicQr(clone(id), String(way)), goMusicQrCheck: (id, way, key) => this.goMusicQrCheck(clone(id), String(way), String(key)), goMusicAccountLists: (id, platform) => this.goMusicAccountLists(clone(id), String(platform)), goMusicDiscover: (id, options) => this.goMusicDiscover(clone(id), clone(options || {})),
+            saveMusic: patch => this.saveMusic(clone(patch || {})), searchMusic: (query, sourceId, options) => this.searchMusic(query, clone(sourceId), clone(options || {})), groupSongs: (sourceId, kind, id, page, options) => this.groupSongs(sourceId, kind, String(id), Number(page) || 0, clone(options || {})),
+            listHeard: () => this.listHeard(), forgetHeard: ids => this.forgetHeard([...(ids || [])]), clearHeard: () => this.clearHeard(), musicLink: (sourceId, songId, hint) => this.musicLink(clone(sourceId), songId, clone(hint || {})), musicLyric: (sourceId, songId, hint) => this.musicLyric(sourceId, songId, clone(hint || {})),
+            listSongs: () => this.listSongs(), songBlob: id => this.songBlob(id), addSongs: list => this.addSongs(list), updateSong: (id, patch) => this.updateSong(id, clone(patch || {})), deleteSongs: ids => this.deleteSongs([...(ids || [])]),
+            addSongsTo: (id, list) => this.addSongsTo(String(id), list), addSongFiles: (list, options) => this.addSongFiles(list, clone(options || {})), addLyrics: list => this.addLyrics(clone(list || [])), listPlaylists: () => this.listPlaylists(), savePlaylist: value => this.savePlaylist(clone(value || {})), deletePlaylist: (id, options) => this.deletePlaylist(String(id), clone(options || {})),
+            addToPlaylist: (id, ids) => this.addToPlaylist(String(id), [...(ids || [])]), removeFromPlaylist: (id, ids) => this.removeFromPlaylist(String(id), [...(ids || [])]),
+            saveSounds: patch => this.saveSounds(clone(patch)), listSounds: () => this.listSounds(), soundBlob: id => this.soundBlob(id), addSounds: list => this.addSounds(list), updateSound: (id, patch) => this.updateSound(id, clone(patch || {})), deleteSounds: ids => this.deleteSounds([...(ids || [])]),
+            packInfo: () => this.packInfo(), soundMissing: () => this.soundMissing(), dismissMissing: (type, name) => this.dismissMissing(type, name), generateSound: input => this.generateSound(clone(input || {})), makeSoundTake: input => this.makeSoundTake(clone(input || {})), keepSoundTake: input => this.keepSoundTake({ ...(input || {}) }), exportSounds: (ids, name) => this.exportSounds(ids ? [...ids] : null, name), importSounds: (file, options) => this.importSounds(file, clone(options || {})),
             saveText: patch => this.saveText(clone(patch)), setTextKey: (id, key) => this.setTextKey(id, key), clearTextKey: id => this.clearTextKey(id), textKeyHint: id => this.textKeyHint(id), textModels: draft => this.textModels(clone(draft || {})),
-            syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()),
+            syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()), clearSyncFiles: () => this.clearSyncFiles(),
             listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => inSpace(p, here)); }, getMoment: id => this.moments.get(id),
-            postMoment: ({ text, photoId } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, space: this.spaceKey() }]))[0]),
+            postMoment: ({ text, photoId } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...this.spaceTag() }]))[0]),
             likeMoment: (id, on = true) => this.momentsMutate(() => this.moments.like(id, 'me', on)),
+            // One of the pictures drawn for a post becomes the one shown.
+            momentsPickImage: (id, photoId, replace=false) => this.momentsMutate(async () => { const post = await this.moments.get(id); if (replace && post && await this.library.getPhoto(photoId)) return this.moments.setImage(id,{photoId,imageState:'done',imageVersions:[...new Set([...(post.imageVersions||[]),post.photoId,photoId].filter(Boolean))]}); if (!post || ![post.photoId, ...(post.imageVersions || [])].includes(photoId)) throw Error('這張配圖已經不在了'); return this.moments.setImage(id, { photoId }); }),
             commentMoment: (id, { text, to } = {}) => this.momentsMutate(() => this.moments.comment(id, { from: 'me', text, to })),
-            deleteMoment: id => this.momentsMutate(() => this.moments.remove(id)), deleteMomentComment: (id, commentId) => this.momentsMutate(() => this.moments.removeComment(id, commentId)),
-            clearMoments: () => this.momentsMutate(() => this.clearHere(() => this.moments.list(), id => this.moments.remove(id), () => this.moments.clear())),
+            deleteMoment: id => this.momentsMutate(async () => { const done = await this.moments.remove(id); this.noteGone('moments', [id]); return done; }), deleteMomentComment: (id, commentId) => this.momentsMutate(async () => { const post = await this.moments.removeComment(id, commentId); this.noteGone('moments', [`${id}/${commentId}`]); return post; }),
+            clearMoments: () => this.momentsMutate(() => this.dropping('moments', () => this.moments.list(), () => this.clearHere(() => this.moments.list(), id => this.moments.remove(id), () => this.moments.clear()))),
             listForum: async () => { const here = this.here(); return (await this.apps.list('forum')).filter(p => inSpace(p, here)); }, getForumPost: id => this.apps.get(id),
             forumHot: async () => (await this.apps.get(this.hotId()))?.topics || [],
             postForum: async ({ title = '', text = '' } = {}) => (await this.addForumPosts([{ author: 'me', title, text }], { source: 'me' }))[0],
             replyForum: async (id, { text, to } = {}) => { const post = await this.addForumReplies(id, [{ from: 'me', text, to }]); return { post, reply: post.replies.at(-1) }; },
             likeForum: (id, on = true) => this.appsMutate('forum', () => this.apps.change(id, post => { if (post.liked === !!on) return; post.liked = !!on; post.likes = Math.max(0, post.likes + (on ? 1 : -1)); })),
-            deleteForumReply: (id, replyId) => this.appsMutate('forum', () => this.apps.change(id, post => { post.replies = post.replies.filter(r => r.id !== replyId); })),
-            deleteForum: id => this.appsMutate('forum', () => this.apps.remove(id)),
-            clearForum: () => this.appsMutate('forum', async () => { const n = await this.clearHere(() => this.apps.list('forum'), id => this.apps.remove(id), () => this.apps.clear('forum')); await this.apps.remove(this.hotId()); return n; }),
-            // 查手机: the open card's snapshot of a person, else the shared one from before 分区.
+            deleteForumReply: (id, replyId) => { this.noteGone('forum', [`${id}/${replyId}`]); return this.appsMutate('forum', () => this.apps.change(id, post => { post.replies = post.replies.filter(r => r.id !== replyId); })); },
+            deleteForum: id => { this.noteGone('forum', [id]); return this.appsMutate('forum', () => this.apps.remove(id)); },
+            clearForum: () => this.appsMutate('forum', () => this.dropping('forum', () => this.partRows('forum'), async () => { const here = this.here(), hot = this.hotId(); if (here?.pending) return 0; const n = await this.clearHere(() => this.apps.list('forum'), id => this.apps.remove(id), () => this.apps.clear('forum')); if (here) await this.apps.remove(hot); else await this.apps.clear('forum-hot'); return n; })),
+            // 查手機: the open card's snapshot of a person, else the shared one from before 分區.
             listPeeks: async () => { const here = this.here(); return (await this.apps.list('peek')).filter(p => inSpace(p, here)); },
             getPeek: async name => (await this.apps.get(peekId(name, this.spaceKey()))) || (this.spaceKey() ? this.apps.get(peekId(name)) : null),
-            deletePeek: name => this.appsMutate('peek', async () => { await this.apps.remove(peekId(name, this.spaceKey())); if (this.spaceKey()) await this.apps.remove(peekId(name)); return true; }),
-            /** 分区: the card open now ({key, name}) and whether 分区 is on. */
-            phoneSpace: () => ({ ...clone(this.space), on: !!this.here() }),
+            /** 查手機 × 聊天 (0.9.35): the user looked into this one's phone (what: the parts opened); the next private chat is told. */
+            markPeeked: (name, what = '') => { const who = String(name || '').trim(); if (!who) return false; this.saveChatOptions({ peeked: { [roleStore(findRoute(this.seen.routes, who)) || who]: { at: Date.now(), what: String(what || '').slice(0, 60) } } }); this.emit('peeked', { name: who }); return true; },
+            deletePeek: name => this.appsMutate('peek', async () => { await this.apps.remove(peekId(name, this.spaceKey())); if (this.spaceKey()) await this.apps.remove(peekId(name)); this.noteGone('peek', [peekId(name, this.spaceKey()), peekId(name)]); return true; }),
+            /** 分區: the card open now ({key, name}) and whether 分區 is on. */
+            phoneSpace: () => ({ ...clone(this.space), on: !!this.here(), ...(this.here()?.pending ? {pending: true} : {}) }),
             saveChatPreset: preset => this.saveChatPreset(preset), deleteChatPreset: id => this.deleteChatPreset(id), selectChatPreset: id => this.selectChatPreset(id),
             previewChatPrompt: preset => this.previewChatPrompt(preset), validateChatPreset: preset => { try { validateChatPreset(normalizeChatPreset(clone(preset))); return ''; } catch (error) { return message(error); } },
             saveChatOptions: patch => this.saveChatOptions(clone(patch)),
+            saveBubbleSet: set => this.saveBubbleSet(clone(set)), deleteBubbleSet: id => this.deleteBubbleSet(String(id || '')),
             wallet: () => this.wallet(), walletSetBalance: (value, note) => this.walletSetBalance(value, note), pocketPurchase: (item, orderId) => this.pocketPurchase(item, orderId), buyDecoration: (kind, key) => this.buyDecoration(kind, key), saveGift: gift => this.saveGift(gift), deleteGift: id => this.deleteGift(id),
             sendPaid: (threadId, message) => this.sendPaid(threadId, message), takeSent: (threadId, messageId, accept) => this.takeSent(threadId, messageId, accept !== false),
-            shopCatalog: () => clone({ premium: PREMIUM, kinds: DECOR_KINDS, gifts: shopGifts(this.settings.chat.wallet), ledgerKinds: LEDGER_KINDS }), saveContact: contact => this.saveContact(contact), deleteContact: id => this.deleteContact(id), restoreContact: name => this.restoreContact(name), chatContacts: () => clone(this.contacts()),
-            listThreads: () => this.threads(), getThread: id => this.chats.get(id), chatUnread: async () => (await this.threads()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0),
-            createThread: value => this.chatMutate(null, () => this.chats.create({ ...clone(value), space: this.spaceKey() })),
-            updateThread: (id, patch) => this.chatMutate(id, () => this.chats.update(id, clone(patch))),
-            deleteThread: id => this.chatMutate(id, () => this.chats.remove(id)),
-            appendChat: (id, messages, options) => this.chatMutate(id, () => this.chats.append(id, clone(messages), clone(options || {}))),
-            deleteChatMessages: (id, ids) => this.chatMutate(id, () => this.chats.removeMessages(id, clone(ids))),
+            shopCatalog: () => clone({ premium: PREMIUM, kinds: DECOR_KINDS, gifts: shopGifts(this.settings.chat.wallet), ledgerKinds: LEDGER_KINDS }), saveContact: contact => this.saveContact(contact), deleteContact: id => this.deleteContact(id), restoreContact: name => this.restoreContact(name), chatContacts: all => clone(all ? chatContacts(this.seen) : this.contacts()), addRoleContact: name => this.addRoleContact(name),
+            searchChatMessages: (query, options) => this.searchChatMessages(String(query ?? ''), clone(options || {})),
+            listThreads: () => this.threads(), getThread: id => this.getChatThread(id), chatUnread: async () => (await this.threads()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0),
+            createThread: value => this.chatMutate(null, () => this.chats.create({ ...clone(value), ...this.spaceTag() })),
+            updateThread: (id, patch) => this.chatMutate(id, () => {
+                if (patch.manage?.action === 'invite' && patch.manage.names?.some(n => !this.contacts().some(c => c.name === n))) throw Error('只能邀請聯絡人裡的好友');
+                return this.chats.update(id, clone(patch));
+            }),
+            deleteThread: id => this.chatMutate(id, async () => { const done = await this.chats.remove(id); this.noteGone('chats', [id]); await this.memoryForget(id).catch(() => {}); return done; }),
+            // 記憶: what a chat remembers; a summary can be corrected or deleted (what it covered is used again).
+            memoryBook: threadId => this.memoryBook(threadId),
+            memoryEdit: (threadId, nodeId, text) => { const value = String(text ?? '').trim(); if (value.length < 2) throw Error('寫點內容再儲存'); return this.memoryChange(threadId, book => { const node = book.nodes.find(n => n.id === nodeId); if (!node) throw Error('這條記憶已經不在了'); node.text = value; node.edited = true; return book; }); },
+            memoryRemove: (threadId, nodeId) => this.memoryChange(threadId, book => removeNode(book, nodeId)),
+            memoryForget: threadId => this.memoryForget(threadId),
+            saveEmbed: patch => this.saveEmbed(clone(patch)), embedReady: () => this.embedReady(), embedModels: draft => this.embedModels(clone(draft || {})),
+            gptModels: () => this.gptModels(),
+            embedTest: async draft => { const [v] = await this.embed(['測試一下向量模型'], clone(draft || {})); return v.length; },
+            appendChat: (id, messages, options) => { this.assertOpen(); return this.appendChat(id, clone(messages), clone(options || {})); },
+            wardrobe: owner => this.wardrobe(String(owner || '')), exportWardrobePack: ids => this.exportWardrobePack(ids), previewWardrobePack: file => this.previewWardrobePack(file), importWardrobePack: (file, options) => this.importWardrobePack(file, clone(options || {})), editWardrobeCategory: options => this.editWardrobeCategory(clone(options || {})), setWardrobeCandidate: (owner, id, on) => this.setWardrobeCandidate(owner, id, on), saveWardrobeItem: item => this.saveWardrobeItem(clone(item)), saveWardrobeSet: set => this.saveWardrobeSet(clone(set)), deleteWardrobe: ids => this.deleteWardrobe([...(ids || [])]), setWardrobeWear: wear => this.setWardrobeWear(clone(wear || {})), clearWardrobeWear: owner => this.clearWardrobeWear(String(owner || '')), theaters: () => this.theaters(), saveTheater: doc => this.saveTheater(clone(doc)), deleteTheater: ids => this.deleteTheater([...(ids || [])]),
+            unfriend: name => this.unfriend(name), refriend: threadId => this.refriend(threadId), blockContact: name => this.blockContact(name), blockedNames: () => this.blockedNames(), unblockContact: threadId => this.unblockContact(threadId), answerFriendRequest: (threadId, accept, options) => this.answerFriendRequest(threadId, accept, clone(options || {})),
+            sendChatRecording: (id, value) => this.chatMutate(id, () => this.chats.saveRecording(id, { ...value, blob: ownBlob(value?.blob) })),
+            getChatRecording: async (id, recordingId) => {
+                const valid = this.spaceGuard();
+                if (!await this.getChatThread(id) || !valid()) return null;
+                const blob = await this.chats.getRecording(id, recordingId);
+                return valid() ? blob : null;
+            },
+            deleteChatMessages: (id, ids) => this.chatMutate(id, async () => { const before = await this.chats.get(id); const thread = await this.chats.removeMessages(id, clone(ids)); this.noteGone('chats', (ids || []).map(m => `${id}/${m}`)); await this.memoryAfterDelete(id, before, thread).catch(() => {}); return thread; }),
             updateChatMessage: (id, messageId, patch) => this.chatMutate(id, () => this.chats.updateMessage(id, messageId, clone(patch || {}))),
             markThreadRead: id => this.chatMutate(id, () => this.chats.markRead(id)),
-            speak: line => this.speak(clone(line)), voiceFormat: () => this.voiceFormat(),
+            chatShowVersion: (id, index) => this.chatShowVersion(id, index),
+            speak: line => this.speak(clone(line)), retakeVoice: line => this.retakeVoice(clone(line)), voiceFormat: () => this.voiceFormat(),
         };
-        return Object.freeze({ apiVersion: BACKEND_API_VERSION, capabilities: Object.freeze({ tts: false }), defaultPrompt: '', defaultFormat: DEFAULT_FORMAT,
-            picTagFormat: PIC_TAG_FORMAT, defaultDrawRule: DEFAULT_DRAW_RULE, drawCountMax: DRAW_COUNT_MAX, defaultChatPreset: Object.freeze((({ id, ...rest }) => rest)(defaultChat().presets[0])),
-            // The shipped presets of each kind, without ids: for 恢复默认 in the preset app.
-            defaultVoicePreset: Object.freeze((({ id, ...rest }) => rest)(freshState().presets[0])), defaultDrawPreset: Object.freeze((({ id, ...rest }) => rest)(defaultDraw().presets[0])),
+        const settings = () => this.settings;
+        return Object.freeze({ apiVersion: BACKEND_API_VERSION, capabilities: Object.freeze({ tts: false }), defaultPrompt: '', get defaultFormat() { return builtinVoiceFormat(DEFAULT_FORMAT,settings().general.shortTags); },
+            get picTagFormat() { return settings().general.shortTags ? PIC_TAG_FORMAT.replaceAll('img>', 'i-img>') : PIC_TAG_FORMAT; }, defaultDrawRule: DEFAULT_DRAW_RULE, drawCountMax: DRAW_COUNT_MAX, defaultChatPreset: Object.freeze((({ id, ...rest }) => rest)(defaultChat().presets[0])),
+            // The shipped presets of each kind, without ids: for 恢復預設 in the preset app.
+            get defaultVoicePreset() { const {id, ...preset} = freshState().presets[0]; preset.format = this.defaultFormat; return Object.freeze(preset); }, defaultDrawPreset: Object.freeze((({ id, ...rest }) => rest)(defaultDraw().presets[0])),
             drawCatalog: Object.freeze({ models: NAI_MODELS, modelNames: NAI_MODEL_NAMES, samplers: NAI_SAMPLERS, schedules: NAI_SCHEDULES, engines: DRAW_ENGINES, engineNames: DRAW_ENGINE_NAMES, gptModels: GPT_IMAGE_MODELS, gptQualities: GPT_QUALITIES, comfyWorkflow: DEFAULT_COMFY_WORKFLOW }),
             phoneCatalog: Object.freeze({ apps: PHONE_APPS, wallpapers: PHONE_WALLPAPERS, glyphs: PHONE_GLYPHS, skins: PHONE_SKINS }),
-            ...Object.fromEntries(Object.entries(methods).map(([name, fn]) => [name, (...args) => { this.assertOpen(); return fn(...args); }])),
+            ...Object.fromEntries(Object.entries(methods).map(([name, fn]) => [name, (...args) => { if(name==='reportDiagnostic'&&this.closed)return; this.assertOpen(); const failed = error => { if (!['reportDiagnostic','getRequestLogs','clearRequestLogs'].includes(name)) this.reportDiagnostic('小手機操作', {operation: name, message: error?.message || String(error), stack: error?.stack}, error?.name === 'AbortError'||error?.operation==='subscription' ? 'warn' : 'error'); throw error; }; try { const result = fn(...args); return result?.catch ? result.catch(failed) : result; } catch (error) { return failed(error); } }])),
         });
     }
     async close() {
         if (this.closing) return this.closing;
-        this.closed = true; this.prepared = null; this.listeners.clear(); this.providers.clear();
+        this.closed = true; this.textTasks?.close(); this.prepared = null; this.listeners.clear(); this.providers.clear();
         this.chats.close();
         clearTimeout(this.syncTimer);
+        clearTimeout(this.anlasTimer);
         this.moments.close();
-        this.apps.close();
+        this.paintWorks.close();
+        this.memoryStore.close();
+        this.sounds.close();
+        this.stopSongs();
+        this.music.close();
+        this.bookshelf.close();
         this.drawQueue.cancelAll();
-        this.closing = Promise.all([this.player.close(), this.cache.close(), this.library.close(), Promise.resolve(this.keyStore.flush?.()).then(() => this.keyStore.close?.())]);
+        // The 賬本 writes what is waiting first: it keeps its numbers with the apps.
+        this.closing = Promise.all([this.ledger.close().finally(() => this.apps.close()), this.player.close(), this.cache.close(), this.library.close(), Promise.resolve(this.keyStore.flush?.()).then(() => this.keyStore.close?.())]);
         await this.closing;
     }
 }
+installDrawSettings(PhoneBackend);
+installSongs(PhoneBackend);
 
 // Keep imports from older host integrations working while callers migrate to the character-library backend.
 export { PhoneBackend as TTSBackend };

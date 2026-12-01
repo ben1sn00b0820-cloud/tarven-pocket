@@ -2,7 +2,7 @@
 // Friends who share a NovelAI account put the same service address and room code into the plugin. Before every
 // NovelAI request a plugin joins the room, waits until it is first in line, draws, and leaves. The service keeps a
 // short gap between two turns, and when someone got "account busy" (429) everyone waits out the cooldown together.
-// It only ever sees the room code, random tickets and short labels such as "正文图片".
+// It only ever sees the room code, random tickets and short labels such as "正文圖片".
 //
 // POST /q/<room>  {op: 'join', label} | {op: 'poll', ticket} | {op: 'renew', ticket}
 //                 {op: 'leave', ticket, outcome: 'done' | 'busy', cooldown} | {op: 'status'}

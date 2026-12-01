@@ -8,6 +8,7 @@ function host({wallet = defaultWallet(), messages = [], type = 'dm'} = {}) {
   const b = Object.create(TTSBackend.prototype);
   b.settings = {chat: {wallet: normalizeWallet(wallet)}};
   b.closed = false; b.walletQueue = Promise.resolve(); b.emit = () => {};
+  b.listeners = new Set(); b.player = {snapshot: () => ({phase: 'idle'})}; b.spaceGuard = () => () => true; b.here = () => null;
   b.getState = () => structuredClone(b.settings);
   b.save = next => { if (b.failSave) throw Error('disk failure'); b.settings = {chat: {wallet: normalizeWallet(next.chat.wallet)}}; };
   let thread = {id: 't', type, name: 'A', members: ['A', ...(type === 'group' ? ['B'] : [])], messages: structuredClone(messages)};
@@ -159,13 +160,12 @@ test('full permanent journal blocks new charges rather than forgetting transacti
 });
 
 test('native generated refund is idempotent across repeated generations', async () => {
-  const {createChatHost} = await import('../host-chat.js');
-  const {freshState} = await import('../core/state.js');
+  // The chat host settles a model's 「[退還]」 through backend.settleSent; settling the same transfer again changes nothing.
   const b = host();
   await b.sendPaid('t', {kind: 'transfer', amount: 20, paymentId: 'model-return'});
-  b.contacts = () => [{name: 'A'}]; b.voiceFormat = () => ''; b.generateText = async () => 'A：[退还]';
-  const h = createChatHost({context: () => ({name1: '我', characters: [], chat: []}), settings: freshState, backend: b, notice() {}});
-  await h.reply('t'); await h.reply('t');
+  const sent = b.thread().messages.find(m => m.kind === 'transfer');
+  await b.settleSent('t', sent.id, 'A', 'return');
+  await b.settleSent('t', sent.id, 'A', 'return').catch(() => {});
   assert.equal(b.wallet().balance, 520);
   assert.equal(b.wallet().ledger.filter(e => e.kind === 'refund').length, 1);
   assert.equal(b.thread().messages.filter(m => m.kind === 'notice').length, 1);

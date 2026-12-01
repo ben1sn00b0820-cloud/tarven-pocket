@@ -1,31 +1,67 @@
 import {worldText} from '../core/world.js';
 import {setWorldMode} from '../core/world.js';
+import {installDiagnostics} from '../core/runtime-diagnostics.js';
 import '../core/compat.js';
+import {installHomeSwipe} from './home-swipe.js';
+import {findRoute} from '../core/routes.js';
 import {connectBackend} from './backend-client.js';
-import {glyph, icon, spark} from './icons.js';
+import {glyph, icon, spark, wave} from './icons.js';
 import {esc, avatar, setAvatarPictures} from './common.js';
 import {APPS, HOME, SLOT} from './apps.js';
-import {wallpaperLook, motionLayer} from './wallpapers.js';
-import {rolesApp} from './roles.js';
-import {enginesApp} from './engines.js';
-import {presetsApp} from './presets.js';
-import {galleryApp, notesApp} from './media-apps.js';
-import {settingsApp} from './settings.js';
-import {drawApp} from './draw.js';
-import {forumApp} from './forum.js';
-import {peekApp} from './peek.js';
-import {chatApp} from './chat.js';
-import {momentsNew, momentsSeen} from './moments.js';
+import {wallpaperLook, customWallpaper, motionLayer, skins} from './wallpapers.js';
+import {deriveTheme, paintTheme, wheelHue, DEFAULT_THEME_SOURCE} from '../core/theme-colors.js';
+import {momentsNew, momentsSeen} from './moments-seen.js';
 import {callScreen} from './call.js';
 import {installMotion} from './motion.js';
 import {instagramApp, diaryApp, storyshopApp, pocketsettingsApp} from '../pocket/apps.js';
 import {meApp} from '../pocket/me-ui.js';
 import {characterInfoApp} from '../pocket/character-info.js';
 import {createViewRefreshQueue} from '../core/view-refresh.js';
+import {installFastScroll} from './fast-scroll.js';
+import {bindNativeSelects} from './popup-select.js';
+import {grow, launch, nudge, within, visible, islandIn, moving} from './carry.js';
+import {todayPage} from './today.js';
+import {thumbBlob} from './thumbs.js';
+import {inertController} from './inert.js';
 
 // App factories, keyed by the ids in apps.js.
-const FACTORIES = {characterinfo: characterInfoApp, me: meApp, roles: rolesApp, engines: enginesApp, presets: presetsApp, gallery: galleryApp, notes: notesApp, settings: settingsApp, draw: drawApp, chat: chatApp, forum: forumApp, peek: peekApp, instagram: instagramApp, diary: diaryApp, storyshop: storyshopApp, pocketsettings: pocketsettingsApp};
+// The apps: each one's module loads when the app is first opened, or in an idle moment after the phone is up
+// (preloadApps), so opening the phone loads only its shell (about 20 modules, not 125).
+const LOADERS = {
+  browser: () => import('./browser.js').then(m => m.browserApp),
+  bookshelf: () => import('./bookshelf.js').then(m => m.bookshelfApp),
+  story: () => import('./story.js').then(m => m.storyApp),
+  roles: () => import('./roles.js').then(m => m.rolesApp), engines: () => import('./engines.js').then(m => m.enginesApp),
+  presets: () => import('./presets.js').then(m => m.presetsApp),
+  gallery: () => import('./gallery.js').then(m => m.galleryApp), notes: () => import('./media-apps.js').then(m => m.notesApp),
+  settings: () => import('./settings.js').then(m => m.settingsApp),
+  draw: () => import('./draw.js').then(m => m.drawApp), chat: () => import('./chat.js').then(m => m.chatApp),
+  forum: () => import('./forum.js').then(m => m.forumApp), peek: () => import('./peek.js').then(m => m.peekApp),
+  sounds: () => import('./sounds.js').then(m => m.soundsApp), assistant: () => import('./assistant.js').then(m => m.assistantApp),
+  music: () => import('./music.js').then(m => m.musicApp), games: () => import('./games.js').then(m => m.gamesApp),
+  picbook: () => import('./book.js').then(m => m.bookApp), indie: () => import('./indie.js').then(m => m.indieApp),
+  paint: () => import('./paint.js').then(m => m.paintApp), vn: () => import('./vn.js').then(m => m.vnApp), logs: () => import('./logs.js').then(m => m.logsApp),
+  ledger: () => import('./ledger.js').then(m => m.ledgerApp),
+  wardrobe: () => import('./wardrobe.js').then(m => m.wardrobeApp),
+  generator: () => import('./generator.js').then(m => m.generatorApp),
+  // Tavern Pocket apps (loaded with the shell).
+  characterinfo: async () => characterInfoApp, me: async () => meApp, instagram: async () => instagramApp,
+  diary: async () => diaryApp, storyshop: async () => storyshopApp, pocketsettings: async () => pocketsettingsApp
+};
+const FACTORIES = {characterinfo: characterInfoApp, me: meApp, instagram: instagramApp, diary: diaryApp, storyshop: storyshopApp, pocketsettings: pocketsettingsApp}, loading = {};
 const POCKET_APPS = new Set(['characterinfo', 'me', 'instagram', 'diary', 'storyshop', 'pocketsettings']);
+// After this long without its module, the phone says the tavern is slow (once a page, per app).
+export const SLOW_APP_MS = 8000;
+/** Says once, after ms, that what is waited for is still coming, if check() says it still is. Returns a cancel. */
+export function waitNote(win, ms, check, say) {
+  const timer = win.setTimeout(() => { if (check()) say(); }, ms);
+  return () => win.clearTimeout(timer);
+}
+/** An app's module, once (a load that failed is tried again next time). */
+function loadApp(name) {
+  return loading[name] ||= LOADERS[name]().then(factory => (FACTORIES[name] = factory), error => { delete loading[name]; throw error; });
+}
+const ACTIVE_PHASES = ['playing', 'paused', 'generating', 'waiting'];
 
 // Network and battery in the status bar come from the user's own device (where the browser tells them).
 const BARS = n => `<svg viewBox="0 0 18 12" fill="currentColor" aria-hidden="true">${[[0, 8, 4], [5, 5.5, 6.5], [10, 3, 9], [15, 0, 12]].map(([x, y, h], i) => `<rect x="${x}" y="${y}" width="3" height="${h}" rx="1"${i < n ? '' : ' opacity=".3"'}/>`).join('')}</svg>`;
@@ -58,11 +94,19 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const doc = win.document;
   let displayedWorld=api.getState().general.worldMode;
   setWorldMode(displayedWorld);doc.title=worldText('傳音玉符');
+  const inert = inertController(mount);
   const controller = new win.AbortController(), signal = controller.signal;
   const views = new Map(), assets = new Map();
+  let wallURL = '';
+  const stopDiagnostics = installDiagnostics(win, (...args) => api.reportDiagnostic?.(...args));
+  signal.addEventListener('abort', stopDiagnostics, {once: true});
+  let today = null;
   const media = win.matchMedia('(prefers-color-scheme: dark)'), motion = win.matchMedia('(prefers-reduced-motion: reduce)');
-  let panelVisible = true, active = null, locked = false, sheet = null, disposed = false;
-  let preferences = null, appearanceKey = '', appearanceEpoch = 0, toastTimer, openTimer, unread = 0, unreadTimer, fresh = 0, freshTimer;
+  let panelVisible = true, active = null, locked = false, sheet = null, disposed = false, wanted = null;
+  // Apps whose slow load was already said (once a page).
+  const slowSaid = new Set();
+  let clearIcons = new Set(), lastPhase = '', animation = 0, preferences = null, appearanceKey = '', appearanceEpoch = 0, toastTimer, openTimer, unread = 0, unreadTimer, fresh = 0, freshTimer;
+  let playback = api.status?.() || {phase: 'idle'};
   let cachedStoryTime = {known: false}, storyScope = null, storyClockEpoch = 0, storyDialog = null;
   const refreshQueue = createViewRefreshQueue({
     visible: name => !disposed && panelVisible && !doc.hidden && !locked && active === name,
@@ -81,13 +125,14 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
           <div class="statusbar"><time data-clock="small"></time><button class="status-icons" data-system="control" aria-label="開啟控制中心，或向下拖動"><span class="net" data-net></span><span class="battery" data-battery aria-hidden="true"></span></button></div>
           <button class="pull-tab" data-system="control" aria-label="開啟控制中心，也可以從螢幕頂端往下拉"></button><span class="safe-probe" aria-hidden="true"></span>
           <button class="island" data-system="island" aria-label="開啟角色庫"><span class="camera"></span></button>
-          <main class="home">
+          <div class="island-card" role="dialog" aria-label="正在播放" hidden><div class="ic-head"><span class="ic-avatar"></span><div><strong data-playing-speaker></strong><small data-playing-message></small></div><span class="island-wave ic-wave">${wave}</span></div><div class="ic-actions"><button data-system="toggle" aria-label="暫停或繼續"></button><button data-system="stop" aria-label="停止播放">${icon('stop', true)}</button><button class="ic-open" data-app="listen">開啟聽取</button></div></div>
+          <main class="home"><div class="today-veil" aria-hidden="true"></div>
             <button class="home-close" data-system="close" aria-label="返回酒館">${icon('close')}</button>
             <div class="home-pages"></div>
-            <div class="dots" aria-hidden="true"></div>
-            <nav class="phone-dock" aria-label="常用應用"></nav>
+            <div class="home-foot"><div class="dots" aria-hidden="true"></div>
+            <nav class="phone-dock" aria-label="常用應用"></nav></div>
           </main>
-          <section class="app-frame" hidden><header class="app-nav"><button class="nav-button" data-system="back" aria-label="返回">${icon('back')}</button><button class="nav-button" data-system="home" aria-label="返回桌面">${icon('home')}</button></header><div class="app-content"></div></section>
+          <section class="app-frame" hidden><div class="app-window"><header class="app-nav"><button class="nav-button" data-system="back" aria-label="返回">${icon('back')}</button><button class="nav-button" data-system="home" aria-label="返回桌面">${icon('home')}</button></header><div class="app-content"></div></div></section>
           <button class="home-indicator" data-system="home" aria-label="返回桌面"></button>
           <section class="lockscreen" role="dialog" aria-modal="true" aria-label="鎖屏" hidden></section>
           <div class="toast" role="status" hidden></div>
@@ -96,20 +141,63 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     </div>`;
   const $ = s => mount.querySelector(s);
   const screen = $('.screen'), home = $('.home'), frame = $('.app-frame'), content = $('.app-content'), lockscreen = $('.lockscreen');
+  const hideFastScroll = installFastScroll(win, screen, signal);
 
-  /** A short note at the bottom. Errors stay longer (20 s), can be closed with ×, and can be selected to copy. */
-  function notify(text, {error = false} = {}) {
+  /** A short note out of the island (it grows out of it and goes back in). Errors stay longer (20 s), can be closed
+   *  with ×, and can be selected to copy. */
+  // toastTap: what tapping the note does (a message came in: its chat opens), or null.
+  let toastMove = null, toastTap = null;
+  function hideToast() {
+    const el = $('.toast');
+    win.clearTimeout(toastTimer);
+    toastTap = null;
+    if (el.hidden) return;
+    toastMove?.cancel();
+    toastMove = grow(win, el, islandIn($('.island'), el), {back: true, radius: 16, duration: 240});
+    if (!toastMove) { el.hidden = true; return; }
+    const move = toastMove;
+    move.finished.then(() => { if (toastMove !== move) return; el.hidden = true; move.cancel(); toastMove = null; }, () => {});
+  }
+  // A message from the JavaScript engine itself (a slip in the phone's code, never anything the player did): said in
+  // words, with the engine's own line kept in the 日誌 App, where a tap on the note goes (0.9.39).
+  const INTERNAL = /^(?:[A-Z]\w*Error: )?(?:Cannot (?:read|set|access|convert|destructure|redefine|assign)|[\w.$[\]'"]+ is not (?:a function|defined|iterable|a constructor|an object)|(?:undefined|null) is not|Unexpected (?:token|end|identifier)|Maximum call stack|Failed to execute|Invalid (?:array length|regular expression)|Illegal invocation|Assignment to constant|The (?:provided|object))/;
+  const internalLike = text => typeof text === 'string' && !/[㐀-鿿]/.test(text) && INTERNAL.test(text.trim());
+  const INTERNAL_NOTE = '小手機這裡出了點問題，原話記在「日誌」App 裡了，點一下去看';
+  function notify(text, {error = false, tap = null, logged = false} = {}) {
     if (disposed) return;
+    if (internalLike(text)) {
+      if (!logged) api.reportDiagnostic?.('小手機介面', {message: text});
+      text = INTERNAL_NOTE; tap = () => open('logs'); error = true;
+    }
     if (error) api.noteError?.(text || '操作未完成');
     const el = $('.toast');
     el.innerHTML = `<span class="toast-text">${esc(text || '操作未完成')}</span>${error ? `<button type="button" class="toast-close" data-toast-close aria-label="關閉提示">${icon('close')}</button>` : ''}`;
     el.classList.toggle('error', error);
+    toastTap = typeof tap === 'function' ? tap : null;
+    el.classList.toggle('tappable', !!toastTap);
     el.setAttribute('role', error ? 'alert' : 'status');
+    const fresh = el.hidden || !!toastMove;
+    toastMove?.cancel(); toastMove = null;
     el.hidden = false;
+    if (fresh) {
+      const island = $('.island');
+      toastMove = grow(win, el, islandIn(island, el), {radius: 16, duration: 380, easing: 'bounce', fade: 1});
+      const move = toastMove;
+      move?.finished.then(() => { if (toastMove === move) toastMove = null; }, () => {});
+      nudge(win, island, [{scale: '1'}, {scale: '1.07 1.12'}, {scale: '1'}], {duration: 360, easing: 'soft'});
+    }
     win.clearTimeout(toastTimer);
-    toastTimer = win.setTimeout(() => el.hidden = true, error ? 20000 : 4500);
+    toastTimer = win.setTimeout(hideToast, error ? 20000 : 4500);
   }
-  const fail = error => notify(error?.message, {error: true});
+  // Local storage gone: once in a while is enough, everything that reads it would say the same.
+  let lostAt = 0;
+  const fail = error => {
+    api.reportDiagnostic?.('小手機介面', error);
+    if (error?.code === 'STORAGE_LOST') { const now = Date.now(); if (now - lostAt < 20000) return; lostAt = now; }
+    notify(error?.message, {error: true, logged: true});
+  };
+  /** Something brought up to date behind what the user is doing: its failing goes in the log, not over what they just did (a 畫風 that saved fine). */
+  const quietly = fn => { try { const result = fn(); result?.catch?.(error => api.reportDiagnostic?.('小手機介面', error)); } catch (error) { api.reportDiagnostic?.('小手機介面', error); } };
   function run(fn) {
     try {
       const result = fn();
@@ -117,44 +205,64 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       return result;
     } catch (error) { fail(error); }
   }
+  bindNativeSelects(win.document);
   mount.addEventListener('click', e => {
-    if (!e.target.closest('[data-toast-close]')) return;
-    win.clearTimeout(toastTimer);
-    $('.toast').hidden = true;
+    if (e.target.closest('[data-toast-close]')) { hideToast(); return; }
+    if (toastTap && e.target.closest('.toast')) { const go = toastTap; hideToast(); run(go); }
   });
   function syncInert() {
-    home.inert = !!active || locked || !!sheet;
-    frame.inert = !active || locked || !!sheet;
-    for (const s of ['.statusbar', '.pull-tab', '.island', '.home-indicator']) $(s).inert = locked || !!sheet;
-    lockscreen.inert = !locked || !!sheet;
+    inert.set(home, !!active || locked || !!sheet);
+    inert.set(frame, !active || locked || !!sheet);
+    for (const s of ['.statusbar', '.pull-tab', '.island', '.home-indicator']) inert.set($(s), locked || !!sheet);
+    inert.set(lockscreen, !locked || !!sheet);
+    syncStill();
+  }
+  // The wallpaper stands still under a sheet and while 今天 is in (phone.css). Marked on the screen rather than found
+  // with .screen:has(…), which made the browser restyle the whole screen on every element added or taken out inside.
+  function syncStill() {
+    screen.toggleAttribute('data-under-sheet', !!sheet);
+    screen.toggleAttribute('data-today-in', home.hasAttribute('data-today-in'));
   }
 
   // ---------- Sheets ----------
-  function dialog(title, html, {top = false} = {}) {
-    sheet?.close(null);
+  /** Every sheet open, the one on top first. */
+  function closeSheets() { while (sheet) sheet.close(null); }
+  /**
+   * add: a 「＋」 in the title bar (its label), for a list that grows there; listened for as a click on [data-sheet-add].
+   * over: this sheet goes on top of the one open, which is there again when this one closes. Any other sheet takes the
+   * place of the one on top.
+   */
+  function dialog(title, html, {top = false, add = '', over = false} = {}) {
+    hideFastScroll();
+    const under = (over ? sheet : sheet?.under) || null;
+    if (!over) sheet?.close(null);
     const focus = doc.activeElement, overlay = doc.createElement('div');
     overlay.className = 'overlay' + (top ? ' top' : '');
-    overlay.innerHTML = `<section class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header class="sheet-header"><h2>${esc(title)}</h2><button class="nav-button" data-sheet-close aria-label="關閉">${icon('close')}</button></header><div class="sheet-body">${html}</div></section>`;
+    if (under) inert.set(under.overlay, true);
+    if (over) overlay.dataset.over = '';
+    overlay.innerHTML = `<section class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header class="sheet-header"><h2>${esc(title)}</h2>${add ? `<button type="button" class="sheet-add" data-sheet-add aria-label="${esc(add)}">${icon('add')}</button>` : ''}<button class="nav-button" data-sheet-close aria-label="關閉">${icon('close')}</button></header><div class="sheet-body">${html}</div></section>`;
     screen.append(overlay);
     let live = true;
     const callbacks = [];
     const result = {
-      overlay,
+      overlay, under,
       body: overlay.querySelector('.sheet-body'),
       get live() { return live; },
       onClose(fn) { callbacks.push(fn); },
-      close(value = null) {
+      close(value = null, {from = 0} = {}) {
         if (!live) return;
         live = false;
-        overlay.remove();
-        if (sheet === result) sheet = null;
+        hideFastScroll();
+        leave(overlay, from);
+        if (sheet === result) sheet = under?.live ? under : null;
+        if (under?.live && sheet === under) inert.set(under.overlay, false);
         syncInert();
         for (const callback of callbacks) callback(value);
         if (focus?.isConnected && !focus.closest('[inert]')) focus.focus({preventScroll: true});
       }
     };
     overlay.addEventListener('click', e => { if (e.target === overlay || e.target.closest('[data-sheet-close]')) result.close(null); });
-    // An 「i」 inside a sheet opens its note right under the row (opening the 说明 sheet would close this one); again to fold it.
+    // An 「i」 inside a sheet opens its note right under the row (opening the 說明 sheet would close this one); again to fold it.
     overlay.addEventListener('click', e => {
       const info = e.target.closest('[data-help]');
       if (!info || !overlay.contains(info)) return;
@@ -175,14 +283,74 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       if (e.shiftKey && doc.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && doc.activeElement === last) { e.preventDefault(); first.focus(); }
     });
+    if (!top) dragToClose(overlay, result);
     sheet = result;
     syncInert();
-    overlay.querySelector('button').focus({preventScroll: true});
+    // A bottom sheet takes the focus itself (its × is hidden; focusing it would bring it back into view).
+    const sheetEl = overlay.querySelector('.sheet');
+    if (top) overlay.querySelector('button').focus({preventScroll: true}); else { sheetEl.tabIndex = -1; sheetEl.focus({preventScroll: true}); }
     return result;
   }
-  function confirm(title, text = '') {
+  /**
+   * A sheet that closes slides down as its shade fades. It is out of the way at once: no clicks, and it is no longer
+   * an .overlay (a new sheet, or a look for an open one, does not find it). from: where a drag let go of it.
+   */
+  function leave(overlay, from = 0) {
+    const panel = overlay.querySelector('.sheet');
+    // Only a plain bottom sheet: the control center has its own way out, a pop-over in 畫畫 sits where it was put.
+    if (motion.matches || overlay.className !== 'overlay' || typeof panel?.animate !== 'function') { overlay.remove(); return; }
+    inert.set(overlay, true);
+    overlay.classList.replace('overlay', 'overlay-out');
+    const gone = () => { inert.set(overlay, false); overlay.remove(); }, h = panel.offsetHeight || 400;
+    overlay.animate([{opacity: 1}, {opacity: 0}], {duration: 240, easing: 'ease-in', fill: 'forwards'});
+    panel.animate([{transform: `translateY(${from}px)`}, {transform: `translateY(${Math.max(140, h * .55)}px)`}], {duration: 240, easing: 'cubic-bezier(.45,0,.8,.55)', fill: 'forwards'}).finished.then(gone, gone);
+    win.setTimeout(gone, 500);
+  }
+  /**
+   * A sheet pulled down by its top (the grabber and the title) follows the finger, its shade lightening; let go far or
+   * fast enough it closes, otherwise it springs back. Pushed up it hardly moves.
+   */
+  function dragToClose(overlay, d) {
+    const panel = overlay.querySelector('.sheet'), head = overlay.querySelector('.sheet-header');
+    let g = null;
+    head.addEventListener('pointerdown', e => {
+      if (e.button > 0 || overlay.className !== 'overlay' || e.target.closest('button,input,select,textarea,a')) return;
+      g = {id: e.pointerId, y: e.clientY, dy: 0, v: 0, last: {y: e.clientY, t: e.timeStamp}, on: false};
+    });
+    head.addEventListener('pointermove', e => {
+      if (!g || e.pointerId !== g.id) return;
+      const dy = e.clientY - g.y;
+      if (!g.on) {
+        if (Math.abs(dy) < 6) return;
+        if (dy < 0) { g = null; return; }
+        g.on = true;
+        try { head.setPointerCapture(e.pointerId); } catch { /* fine */ }
+        panel.style.animation = 'none'; panel.style.transition = 'none';
+      }
+      g.dy = dy < 0 ? -Math.sqrt(-dy) * 2 : dy;
+      const h = panel.offsetHeight || 400;
+      panel.style.transform = `translateY(${g.dy}px)`;
+      overlay.style.backgroundColor = `rgba(10,20,40,${(.36 * (1 - Math.min(1, Math.max(0, g.dy) / h))).toFixed(3)})`;
+      if (e.timeStamp > g.last.t) { g.v = (e.clientY - g.last.y) / (e.timeStamp - g.last.t); g.last = {y: e.clientY, t: e.timeStamp}; }
+    });
+    const end = e => {
+      if (!g || e.pointerId !== g.id) return;
+      const was = g;
+      g = null;
+      if (!was.on) return;
+      const h = panel.offsetHeight || 400, fresh = e.timeStamp - was.last.t < 90;
+      if (e.type !== 'pointercancel' && (was.dy > h * .28 || (fresh && was.v > .55 && was.dy > 20))) { d.close(null, {from: was.dy}); return; }
+      panel.style.transition = 'transform .5s cubic-bezier(.2,1.25,.3,1)';
+      panel.style.transform = '';
+      overlay.style.backgroundColor = '';
+      win.setTimeout(() => { panel.style.transition = ''; }, 520);
+    };
+    head.addEventListener('pointerup', end);
+    head.addEventListener('pointercancel', end);
+  }
+  function confirm(title, text = '', options = {}) {
     return new Promise(resolve => {
-      const d = dialog(title, `<p class="help-copy">${esc(text)}</p><div class="actions"><button type="button" class="secondary" data-action="cancel">取消</button><button type="button" class="primary" data-action="confirm">確認</button></div>`);
+      const d = dialog(title, `<p class="help-copy" data-keep-hint>${esc(text)}</p><div class="actions"><button type="button" class="secondary" data-action="cancel">取消</button><button type="button" class="primary" data-action="confirm">確認</button></div>`, options);
       d.onClose(value => resolve(value === true));
       d.body.addEventListener('click', e => {
         const action = e.target.closest('button')?.dataset.action;
@@ -191,12 +359,25 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       });
     });
   }
-  const help = text => dialog('說明', `<p class="help-copy">${esc(text)}</p>`);
+  const help = text => dialog('說明', `<p class="help-copy" data-keep-hint>${esc(text)}</p>`);
 
-  const routeFor = name => api.getState().routes.find(r => r.name === name);
+  // The roles, read once per piece of work and then let go (a microtask), so the next read sees any change: engineOf
+  // is asked for every message, contact and post drawn, and each read of the settings copies all of them.
+  let roleCache = null;
+  const roleList = () => {
+    if (!roleCache) { roleCache = api.rolesHere?.() || api.getState().routes; (win.queueMicrotask || queueMicrotask)(() => { roleCache = null; }); }
+    return roleCache;
+  };
+  const routeFor = name => findRoute(roleList(), name);
   const engineOf = () => 'none';
-  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, routeFor, engineOf, openPendingRole: name => openPendingRole(name), visible: name => active === name && !locked,
-    editEngine: id => views.get('engines')?.edit?.(id), showPresetKind: kind => views.get('presets')?.showKind?.(kind), momentsSeen: () => { if (fresh) { fresh = 0; renderHome(); } }};
+  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, routeFor, engineOf, previewSide: side => previewSide(side), openPendingRole: name => openPendingRole(name), visible: name => active === name && !locked,
+    editEngine: id => withView('engines', v => v.edit?.(id)), showSongDraft: id => { open('music'); withView('music', v => v.showDraft?.(id)); }, showPresetKind: kind => withView('presets', v => v.showKind?.(kind)), openDraw: request => { open('draw'); withView('draw', v => v.load?.(request)); },
+    paintBase: (picture, done) => {
+      open('paint');
+      withView('paint', v => run(() => v.paintBase(picture, async blob => { open('draw'); if (blob) await done(blob); })));
+    },
+    // 0.9.35: a chat (from what another app sent there), a forum post (from a card in a chat).
+    openThread: id => { open('chat'); withView('chat', v => v.openThread?.(id)); }, openBrowser: (url, title) => { open('browser'); withView('browser', v => v.openUrl?.(url, title)); }, openForumPost: id => { open('forum'); withView('forum', v => v.openPost?.(id)); }, openBook: id => { open('picbook'); withView('picbook', v => v.openBook?.(id)); }, makeBookFromTheater: id => { open('picbook'); withView('picbook', v => v.makeFromTheater?.(id)); }, momentsSeen: () => { if (fresh) { fresh = 0; renderHome(); } }};
   installMotion(win, mount, signal);
   // On a computer the phone is a floating window: its top bar moves it.
   const stageBar = $('.stage-bar'), sizeButton = $('[data-system=size]');
@@ -218,61 +399,139 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   stageBar.addEventListener('pointermove', e => { if ('dragging' in stageBar.dataset) api.panelDrag?.('move', e.screenX, e.screenY); }, {signal});
   for (const type of ['pointerup', 'pointercancel']) stageBar.addEventListener(type, () => { if (!('dragging' in stageBar.dataset)) return; delete stageBar.dataset.dragging; api.panelDrag?.('end'); }, {signal});
   stageBar.addEventListener('dblclick', e => { if (!e.target.closest('button')) api.panelDrag?.('reset'); }, {signal});
-  // 来电: one layer over everything, drawn from what the tavern side reports.
+  // 來電: one layer over everything, drawn from what the tavern side reports.
   const calls = callScreen(ctx, screen);
   // Opening the phone shows a call still going on; one that already ended (the host keeps it) is not shown again.
   const callState = () => { try { const c = api.callStatus?.() || null; calls.update(c?.state === 'ended' ? null : c); } catch { /* not in the tavern */ } };
 
   // ---------- Navigation ----------
-  function open(name, roleId) {
+  // An app grows out of what opened it (its icon, the island) and shrinks back into it, or into its icon, on the way
+  // home, as on an iPhone (ui/carry.js launch); the home screen zooms past behind it. Turning round halfway (home
+  // while it opens, or the icon again while it closes) carries on from where the window is. Without motion it just shows.
+  let carrying = [], openedFrom = null, launching = null;
+  function stopCarry() { const o = launching ? {at: launching.openness(), speed: launching.speed()} : null; for (const a of carrying) a?.cancel(); carrying = []; launching = null; delete screen.dataset.carrying; return o; }
+  const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
+  function open(name, roleId, from = null) {
     if (name === 'supermodifier') return run(() => api.openSuperModifier());
-    if (!FACTORIES[name]) return;
-    sheet?.close(null);
-    unlock();
-    active = name;
+    if (!LOADERS[name]) return;
+    if (!FACTORIES[name]) {
+      // Its module has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
+      // it comes, then the app opens, unless another was asked for meanwhile. The icon breathes until then; past a few
+      // seconds the phone says why (a tavern held back by a phone's power saving answers every file slowly).
+      wanted = name;
+      const mark = from || iconOf(name);
+      mark?.setAttribute?.('data-loading', '');
+      const said = slowSaid.has(name) ? () => {} : waitNote(win, SLOW_APP_MS, () => wanted === name && !FACTORIES[name] && !disposed, () => {
+        slowSaid.add(name);
+        notify(`「${APPS[name]?.name || name}」還在下載：酒館這會兒回得很慢（手機開了省電模式、酒館在後臺被限制時常見）。下載好了會自己開啟。`);
+      });
+      loadApp(name).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from); },
+        error => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; notify('這個 App 沒有開啟：' + (error?.message || '載入失敗'), {error: true}); });
+      return;
+    }
+    wanted = null;
+    // Build before leaving the current app: a failed factory must not strand navigation half-open.
     let v = views.get(name);
-    if (!v) { v = FACTORIES[name](ctx); views.set(name, v); content.append(v.root); }
-    else refreshView(name);
+    if (!v) {
+      try { v = FACTORIES[name](ctx); content.append(v.root); views.set(name, v); }
+      catch (error) { fail(error); return; }
+    } else refreshView(name);
+    hideFastScroll();
+    closeSheets();
+    if (sidePreview) previewSide(null);
+    unlock();
+    const source = from || (!active && !home.hidden ? iconOf(name) : null);
+    const was = stopCarry();
+    if (active && active !== name) views.get(active)?.leave?.();
+    active = name;
     for (const [id, view] of views) view.root.hidden = id !== name;
-    home.hidden = true;
     frame.hidden = false;
     screen.dataset.view = 'app';
-    screen.dataset.opening = 'true';
-    win.clearTimeout(openTimer);
-    openTimer = win.setTimeout(() => delete screen.dataset.opening, 260);
+    openedFrom = source;
+    const grown = source && !home.hidden ? launch(win, screen, frame, source, {home, ...(was || {})}) : null;
+    if (grown) {
+      screen.dataset.carrying = '';
+      carrying = [grown]; launching = grown;
+      grown.finished.then(ok => { if (!ok || launching !== grown) return; if (active === name) home.hidden = true; grown.cancel(); delete screen.dataset.carrying; carrying = []; launching = null; });
+    } else {
+      // Not out of an icon: the page rises in.
+      home.hidden = true;
+      screen.dataset.opening = 'true';
+      win.clearTimeout(openTimer);
+      openTimer = win.setTimeout(() => delete screen.dataset.opening, 600);
+    }
     syncInert();
     $('.app-nav [data-system=back]').focus({preventScroll: true});
     if (roleId && v.edit) v.edit(roleId);
     refreshQueue.resume();
   }
-  function showHome() {
-    sheet?.close(null);
+  function showHome(immediate = false) {
+    hideFastScroll();
+    closeSheets();
+    if (sidePreview) previewSide(null);
     if (locked) return;
-    const arriving = active !== null;
+    const leaving = active, was = stopCarry();
+    if (leaving) views.get(leaving)?.leave?.();
     active = null;
     home.hidden = false;
-    frame.hidden = true;
     screen.dataset.view = 'home';
+    placeHome();
     syncInert();
-    if (arriving) homeIn();
+    if (immediate) { frame.hidden = true; today?.leave(); const pagesEl = $('.home-pages'); pagesEl.scrollLeft = pagesEl.clientWidth; homeIn(); return; }
+    if (!leaving) { frame.hidden = true; today?.leave(); const pagesEl = $('.home-pages'); pagesEl.scrollTo({left: pagesEl.clientWidth, behavior: moving(win) ? 'smooth' : 'auto'}); return; }
+    // Back into what it came out of, or its own icon on the page showing; else it sinks away in the middle.
+    const target = [openedFrom, iconOf(leaving)].find(el => el?.isConnected && visible(within(el, frame)));
+    const shrink = target ? launch(win, screen, frame, target, {back: true, home, ...(was || {})}) : null;
+    if (shrink) {
+      screen.dataset.carrying = '';
+      carrying = [shrink]; launching = shrink;
+      shrink.finished.then(ok => { if (!ok || launching !== shrink) return; if (!active) frame.hidden = true; shrink.cancel(); delete screen.dataset.carrying; carrying = []; launching = null; });
+      return;
+    }
+    // No icon to go back into: it sinks away in the middle.
+    const sink = nudge(win, frame, [{transform: 'scale(1)', opacity: 1}, {transform: 'scale(.9)', opacity: 0}], {duration: 240, easing: 'out', fill: 'forwards'});
+    if (!sink) { frame.hidden = true; homeIn(); return; }
+    screen.dataset.carrying = '';
+    const back = nudge(win, home, [{transform: 'scale(1.06)', opacity: 0}, {transform: 'scale(1)', opacity: 1}], {duration: 340, easing: 'out'});
+    carrying = [sink, back];
+    sink.finished.then(() => { if (carrying[0] !== sink) return; if (!active) frame.hidden = true; sink.cancel(); delete screen.dataset.carrying; carrying = []; }, () => {});
   }
+  /** The first app page shows first, the first time the home screen can be seen (not while an app hides it); 今天 is a swipe to the right. */
+  let placed = false;
+  function placeHome() { const el = $('.home-pages'); if (placed || !today || home.hidden || !el.clientWidth) return; el.scrollLeft = el.clientWidth; placed = true; }
+  // The dots and the dock float over the bottom of the pages: the app pages keep their height clear.
+  const foot = $('.home-foot'), footRoom = () => { if (foot.offsetHeight) home.style.setProperty('--home-foot', foot.offsetHeight + 'px'); };
+  if (win.ResizeObserver) { const watch = new win.ResizeObserver(footRoom); watch.observe(foot); signal.addEventListener('abort', () => watch.disconnect()); }
+  // The phone may open hidden (a closed panel): placed when it first has a size.
+  if (win.ResizeObserver) { const watch = new win.ResizeObserver(() => { placeHome(); if (placed) watch.disconnect(); }); watch.observe($('.home-pages')); signal.addEventListener('abort', () => watch.disconnect()); }
+  /** The app page showing (0: the first), 今天 not counted; -1 on 今天. */
+  function pageNow() { const el = $('.home-pages'); return Math.round(el.scrollLeft / (el.clientWidth || 1)) - (today ? 1 : 0); }
+  let todayTimer = 0;
+  function todayLater() { win.clearTimeout(todayTimer); todayTimer = win.setTimeout(() => run(() => today?.refresh()), 300); }
   // Icons and widgets come in one after another when the home screen appears (not when a badge redraws it).
   let homeTimer = 0;
   function homeIn() {
     win.clearTimeout(homeTimer);
     delete screen.dataset.homeIn;
+    const pages = [...doc.querySelectorAll('.home-page')], shown = pages[pageNow()];
+    for (const page of pages) page.toggleAttribute('data-in', page === shown);
     void screen.offsetWidth;
     screen.dataset.homeIn = '';
     homeTimer = win.setTimeout(() => delete screen.dataset.homeIn, 800);
   }
   function back() {
+    hideFastScroll();
+    // The page an app draws next comes in from the left (ui/common.js).
+    screen.dataset.navBack = String(Date.now());
     if (sheet) { sheet.close(null); return; }
     if (locked) { unlock(); return; }
     if (active && views.get(active)?.back?.()) return;
     showHome();
   }
   function lock() {
-    sheet?.close(null);
+    hideFastScroll();
+    closeSheets();
+    if (active) views.get(active)?.leave?.();
     locked = true;
     renderLock();
     lockscreen.hidden = false;
@@ -286,6 +545,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     syncInert();
     refreshQueue.resume();
     if (!active) homeIn();
+    if (active && panelVisible && !doc.hidden) run(() => views.get(active)?.resume?.());
     if (active) $('.app-nav [data-system=back]').focus({preventScroll: true});
     else home.querySelector('.app-icon')?.focus({preventScroll: true});
   }
@@ -293,7 +553,26 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const route = routeFor(name);
     if (route) { open('roles', route.id); return; }
     open('roles');
-    views.get('roles')?.create?.(name);
+    withView('roles', v => v.create?.(name));
+  }
+  /** Runs fn with an app's view: at once when its module is here, else once it has come (open() makes the view first). */
+  function withView(name, fn) {
+    if (FACTORIES[name]) { const v = views.get(name); if (v) fn(v); return; }
+    loadApp(name).then(() => { const v = views.get(name); if (v && !disposed) fn(v); }, () => {});
+  }
+  /** The other apps' modules, one by one in idle moments once the phone is up, so a tap opens them at once. */
+  function preloadApps() {
+    const order = [...new Set([...HOME.dock, ...HOME.pages.flat(), ...Object.keys(LOADERS)])].filter(n => LOADERS[n]);
+    const idle = fn => win.requestIdleCallback ? win.requestIdleCallback(fn, {timeout: 3000}) : win.setTimeout(fn, 150);
+    let i = 0;
+    const next = () => {
+      // An app the user is waiting for goes first: on a slow tavern the files queue behind one another.
+      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
+      while (i < order.length && FACTORIES[order[i]]) i++;
+      if (disposed || i >= order.length) return;
+      loadApp(order[i++]).catch(() => {}).finally(() => idle(next));
+    };
+    idle(next);
   }
 
   // ---------- Clock and theme ----------
@@ -315,6 +594,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     clock();
     return snapshot;
   }
+  let lastClock = '';
   function clock() {
     if (disposed || !panelVisible || doc.hidden) return;
     const view = storyClockView(cachedStoryTime);
@@ -359,10 +639,34 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     });
   }
   const isDark = () => doc.documentElement.dataset.theme === 'dark';
+  const customTheme = phone => phone?.customTheme || deriveTheme(DEFAULT_THEME_SOURCE);
+  // sidePreview: the side of a 自定義主題 being edited, shown whatever the 日夜 setting says, until the editing is over.
+  let sidePreview = null;
   function applyThemeMode() {
     const mode = preferences?.theme || api.getState().theme;
-    doc.documentElement.dataset.theme = mode === 'system' ? (media.matches ? 'dark' : 'light') : mode;
+    doc.documentElement.dataset.theme = sidePreview || (mode === 'system' ? (media.matches ? 'dark' : 'light') : mode);
     doc.documentElement.dataset.skin = preferences?.skin || 'sky';
+    paintTheme(doc, preferences?.skin === 'custom' ? customTheme(preferences) : null);
+  }
+  function previewSide(side) { sidePreview = side; applyThemeMode(); }
+  /** The hue of 單色 icons, or null for grey: 'theme' goes with the colours in use. */
+  function monoHue(phone) {
+    if (phone.monoHue === 'theme') return wheelHue(phone.skin === 'custom' ? customTheme(phone).day['accent-btn'] : (skins[phone.skin] || skins.sky).preview[2]);
+    return typeof phone.monoHue === 'number' ? phone.monoHue : null;
+  }
+  /** Whether a picture has see-through parts: such an icon shows whole, a photo fills its square. */
+  async function seeThrough(blob) {
+    try {
+      const bitmap = await win.createImageBitmap(blob), size = 32, canvas = doc.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const g = canvas.getContext('2d');
+      g.drawImage(bitmap, 0, 0, size, size);
+      bitmap.close?.();
+      const data = g.getImageData(0, 0, size, size).data;
+      let clear = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i] < 200) clear++;
+      return clear >= size * size * .03;
+    } catch { return false; }
     doc.documentElement.dataset.performance = api.getState().general.fastMode !== false ? 'fast' : 'balanced';
   }
   function theme() {
@@ -371,23 +675,30 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   }
 
   // ---------- Home screen ----------
+  const lookIcon = (look, app) => `look:${look}:${app}`;
   function appIcon(id) {
     if (id === SLOT) return `<button class="app-icon slot" data-slot aria-label="預留位置"><span class="icon-tile">${icon('add')}</span><span class="app-label">預留</span></button>`;
     const meta = APPS[id], custom = preferences?.icons?.[id], [t1, t2, tac] = meta.colors;
-    const image = custom?.kind === 'photo' ? assets.get(custom.photoId) : null;
-    const art = image ? `<img src="${esc(image)}" alt="">` : glyph(custom?.kind === 'glyph' && custom.key !== 'default' ? custom.key : meta.glyph || id);
-    // The chat icon: unread messages as a number; new 动态 alone as a dot.
+    const picture = custom?.kind === 'photo' ? custom.photoId : custom?.kind === 'look' ? lookIcon(custom.id, id) : '', image = picture ? assets.get(picture) : null;
+    const art = image ? `<img src="${esc(image)}" alt=""${clearIcons.has(picture) ? ' class="see-through"' : ''}>` : glyph(custom?.kind === 'glyph' && custom.key !== 'default' ? custom.key : meta.glyph || id);
+    // The chat icon: unread messages as a number; new 動態 alone as a dot.
     const count = id === 'chat' ? unread : 0, dot = id === 'chat' && !unread && fresh;
     const badge = count ? `<span class="badge app-badge">${count > 99 ? '99+' : count}</span>` : dot ? '<span class="badge app-badge dot"></span>' : '';
-    return `<button class="app-icon" data-app="${id}" aria-label="${esc(meta.name)}${count ? `，${count} 條未讀` : dot ? '，有新動態' : ''}"><span class="icon-tile" style="--t1:${t1};--t2:${t2};--tac:${tac}">${art}</span>${badge}<span class="app-label">${esc(meta.name)}</span></button>`;
+    return `<button class="app-icon" data-app="${id}" aria-label="${esc(meta.name)}${count ? `，${count} 條未讀` : dot ? '，有新動態' : ''}"><span class="icon-tile${image ? ' photo-tile' : ''}" style="--t1:${t1};--t2:${t2};--tac:${tac}">${art}</span>${badge}<span class="app-label">${esc(meta.name)}</span></button>`;
   }
   function renderHome() {
     const shown = HOME.pages.map(ids => ids.filter(id => id !== SLOT)).filter((ids, index) => index === 0 || ids.length);
     const pages = shown.map((ids, index) => `<div class="home-page">${index === 0
       ? `<button class="clock-block story-clock-button" data-system="story-time" aria-label="設定劇情時間"><span class="story-clock-caption">劇情時間</span><span class="home-date" data-clock="date"></span><span class="home-clock" data-clock="large"></span></button><div class="widgets"><div class="widget cast-widget" data-widget="cast"></div></div>`
       : ''}<div class="apps-grid">${ids.map(appIcon).join('')}</div></div>`).join('');
-    $('.home-pages').innerHTML = pages;
-    $('.dots').innerHTML = shown.length > 1 ? shown.map((_, i) => `<i${i === 0 ? ' data-on' : ''}></i>`).join('') : '';
+    // 今天 (ui/today.js) stays first and is not drawn again; the app pages after it are.
+    const pagesEl = $('.home-pages'), made = doc.createElement('template'), coming = [...pagesEl.querySelectorAll('.home-page')].findIndex(p => p.hasAttribute('data-in'));
+    made.innerHTML = pages;
+    if (coming >= 0) made.content.children[coming]?.toggleAttribute('data-in', true);
+    pagesEl.replaceChildren(...(today ? [today.root] : []), ...made.content.children);
+    placeHome();
+    $('.dots').innerHTML = shown.length > 1 ? shown.map((_, i) => `<i${i === pageNow() ? ' data-on' : ''}></i>`).join('') : '';
+    today?.paint();
     $('.phone-dock').innerHTML = HOME.dock.map(appIcon).join('');
     clock();
     renderWidgets();
@@ -406,47 +717,200 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const cast = $('[data-widget=cast]');
     if (cast) {
       const routes = api.getState().routes.slice(0, 4);
-      cast.innerHTML = `<span class="widget-head"><span class="eyebrow">角色庫</span><button class="chip-button" data-app="roles">查看全部</button></span>${routes.length
+      cast.innerHTML = `<span class="widget-head"><span class="eyebrow">角色庫</span><button class="chip-button" data-app="roles">檢視全部</button></span>${routes.length
         ? `<div class="cast">${routes.map(r => `<button data-open-role="${esc(r.id)}" aria-label="開啟 ${esc(r.name)} 的角色資料">${avatar(r.name, 'none', 28)}<span>${esc(r.name)}</span></button>`).join('')}</div>`
         : `<span class="widget-line">還沒有角色</span><button class="chip-button" data-app="roles">新增角色</button>`}`;
     }
   }
+  // ---------- 音樂 on the lock screen and in the control center ----------
+  const musicNow = () => { try { return api.musicStatus?.() || null; } catch { return null; } };
+  const musicLine = s => { const t = s?.track; return !t ? '點這裡開啟音樂' : s.phase === 'loading' ? '正在找這首歌……' : s.phase === 'error' ? s.message : s.lyric || (t.artist || (t.from === 'bgm' ? '背景音樂' : '')); };
+  /** The song playing (cover, song, its lyric line, previous / play / next); a tap on the song opens 音樂. */
+  function musicTile(where) {
+    const s = musicNow(), t = s?.track, playing = s?.phase === 'playing';
+    if (!t && where === 'lock') return '';
+    const line = musicLine(s);
+    return `<div class="${where === 'lock' ? 'widget' : 'control-tile wide'} music-tile" data-music-tile data-song="${esc(t ? t.title + '|' + t.artist : '')}" data-has="${!!t}" data-playing="${playing ? '1' : ''}">
+      <button type="button" class="music-tile-open" data-app="music" aria-label="開啟音樂"><span class="music-tile-disc" aria-hidden="true">${icon('music')}</span><span class="music-tile-text"><strong>${esc(t ? t.title : '音樂')}</strong><small data-music-line>${esc(line)}</small></span></button>
+      ${t ? `<span class="music-tile-buttons"><button type="button" data-music="prev" aria-label="上一首">${icon('prev', true)}</button><button type="button" data-music="toggle" data-on="${playing}" aria-label="${playing ? '暫停' : '播放'}">${icon(playing ? 'pause' : 'play', true)}</button><button type="button" data-music="next" aria-label="下一首">${icon('skip', true)}</button></span>` : ''}</div>`;
+  }
+  /** The song changed, or its lyric line: every music tile on screen follows — patched in place while the same song
+   *  plays (rebuilt each second, its turning disc would start over), rebuilt for another song. */
+  function paintMusic() {
+    const s = musicNow(), t = s?.track, songKey = t ? t.title + '|' + t.artist : '';
+    for (const el of mount.querySelectorAll('[data-music-tile]')) {
+      const where = el.classList.contains('widget') ? 'lock' : 'control';
+      if (el.dataset.song === songKey && el.dataset.has === String(!!t)) {
+        const playing = s?.phase === 'playing';
+        el.dataset.playing = playing ? '1' : '';
+        const line = el.querySelector('[data-music-line]'), text = musicLine(s);
+        if (line && line.textContent !== text) line.textContent = text;
+        const b = el.querySelector('[data-music=toggle]');
+        if (b && b.dataset.on !== String(playing)) { b.dataset.on = String(playing); b.innerHTML = icon(playing ? 'pause' : 'play', true); b.setAttribute('aria-label', playing ? '暫停' : '播放'); }
+        continue;
+      }
+      const html = musicTile(where);
+      if (!html) { el.remove(); continue; }
+      const tpl = doc.createElement('template'); tpl.innerHTML = html;
+      el.replaceWith(tpl.content.firstElementChild);
+    }
+    // A song started while the lock screen shows and it had no music widget yet.
+    if (locked && !lockscreen.querySelector('[data-music-tile]')) { const html = musicTile('lock'); if (html) lockscreen.querySelector('.lock-bottom')?.insertAdjacentHTML('beforebegin', html); }
+  }
+  mount.addEventListener('click', e => {
+    const b = e.target.closest('[data-music]');
+    if (!b) return;
+    e.stopPropagation();
+    const go = {prev: api.musicPrev, toggle: api.musicToggle, next: api.musicNext}[b.dataset.music];
+    if (go) run(() => go());
+  }, {signal, capture: true});
   function renderLock() {
     lockscreen.innerHTML = `${icon('lock')}<span class="story-clock-caption">劇情時間</span><p class="home-date" data-clock="date"></p><p class="home-clock" data-clock="large"></p>
       <div class="widget"><span class="widget-head"><span class="eyebrow">劇情進度</span></span><span class="widget-line" data-story-label></span></div>
+      ${musicTile('lock')}
       <div class="lock-bottom"><button class="primary" data-system="unlock">點這裡進入</button><button class="chip-button" data-system="unlock">跳過鎖屏</button></div>`;
     clock();
   }
 
   async function appearance(phone) {
     preferences = phone;
+    today?.setList(phone.widgets);
     applyThemeMode();
     const dark = isDark();
-    const key = JSON.stringify([phone.wallpaper, phone.icons, phone.iconStyle, dark]);
-    if (key === appearanceKey) return;
+    const key = JSON.stringify([phone.wallpaper, phone.icons, phone.iconStyle, phone.monoHue, phone.skin, phone.skin === 'custom' || phone.wallpaper.key === 'custom' ? phone.customTheme : null, dark, phone.look?.at]);
     const ticket = ++appearanceEpoch;
-    const photoIds = new Set([phone.wallpaper.kind === 'photo' ? phone.wallpaper.photoId : null, ...Object.values(phone.icons).filter(x => x?.kind === 'photo').map(x => x.photoId)].filter(Boolean));
-    const records = await Promise.all([...photoIds].map(async id => [id, await api.getPhoto(id)]));
+    if (key === appearanceKey) return;
+    // The wallpaper is the photo itself; an icon, a few dozen pixels wide, the photo's small picture (ui/thumbs.js).
+    const iconIds = [...new Set(Object.values(phone.icons).filter(x => x?.kind === 'photo').map(x => x.photoId))];
+    const [wall, ...pictures] = await Promise.all([phone.wallpaper.kind === 'photo' ? api.getPhoto(phone.wallpaper.photoId).then(r => r?.blob) : null, ...iconIds.map(id => thumbBlob(api, {id}))]);
+    // A theme's pictures are small already, and come out of its file together.
+    const lookIds = [...new Set([phone.wallpaper, ...Object.values(phone.icons)].filter(x => x?.kind === 'look').map(x => x.id))];
+    const lookFiles = new Map(await Promise.all(lookIds.map(async id => [id, await api.lookFiles?.(id).catch(() => null)])));
     if (disposed || ticket !== appearanceEpoch) return;
-    for (const url of assets.values()) win.URL.revokeObjectURL(url);
+    const clear = new Set((await Promise.all(iconIds.map(async (id, i) => pictures[i] && await seeThrough(pictures[i]) ? id : null))).filter(Boolean));
+    // Decode first, then publish all URLs together. No shared resources change across an await.
+    if (disposed || ticket !== appearanceEpoch) return;
+    for (const url of [...assets.values(), wallURL]) if (url) win.URL.revokeObjectURL(url);
     assets.clear();
-    for (const [id, record] of records) if (record) assets.set(id, win.URL.createObjectURL(record.blob));
-    const photo = phone.wallpaper.kind === 'photo' ? assets.get(phone.wallpaper.photoId) : null;
-    const look = wallpaperLook(phone.wallpaper.key, dark);
+    clearIcons = clear;
+    iconIds.forEach((id, i) => { if (pictures[i]) assets.set(id, win.URL.createObjectURL(pictures[i])); });
+    for (const [app, one] of Object.entries(phone.icons)) {
+      const file = one?.kind === 'look' ? lookFiles.get(one.id)?.icons[app] : null;
+      if (!file?.blob) continue;
+      assets.set(lookIcon(one.id, app), win.URL.createObjectURL(file.blob));
+      if (file.clear) clearIcons.add(lookIcon(one.id, app));
+    }
+    if (disposed || ticket !== appearanceEpoch) return;
+    const wallBlob = phone.wallpaper.kind === 'look' ? lookFiles.get(phone.wallpaper.id)?.wallpaper : wall;
+    wallURL = wallBlob ? win.URL.createObjectURL(wallBlob) : '';
+    const photo = wallURL || null;
+    // A picture that is not there (its theme was deleted on another device): the theme's own wallpaper.
+    const wallKey = phone.wallpaper.key || phone.skin;
+    const look = wallKey === 'custom' ? customWallpaper(customTheme(phone), dark) : wallpaperLook(wallKey, dark);
     const vars = photo
       ? {'--wall': `linear-gradient(#0000001f,#0000001f),url("${photo}")`, '--wall-size': 'cover', '--wall-pos': 'center', '--wall-ink': '#fff', '--label-halo': '#000'}
       : {'--wall': look.background, '--wall-size': look.size || 'auto', '--wall-pos': look.pos || 'center', '--wall-ink': look.ink, '--clock-stroke': look.stroke, '--clock-shadow': look.shadow || look.stroke, '--label-halo': look.halo};
     for (const [name, value] of Object.entries(vars)) screen.style.setProperty(name, value);
     screen.dataset.clockStyle = photo ? 'shade' : look.clock;
     screen.dataset.iconStyle = phone.iconStyle;
+    const hue = phone.iconStyle === 'mono' ? monoHue(phone) : null;
+    if (hue === null) { delete screen.dataset.monoHue; screen.style.removeProperty('--mono-hue'); }
+    else { screen.dataset.monoHue = ''; screen.style.setProperty('--mono-hue', String(hue)); }
     $('.wallpaper').innerHTML = (photo || look.clock === 'glow' ? '' : [['12%', '20%', 14], ['84%', '14%', 22], ['72%', '28%', 10], ['20%', '58%', 12]].map(([x, y, s]) => spark('spark').replace('<svg', `<svg style="left:${x};top:${y};width:${s}px;height:${s}px"`)).join('')) + (photo ? '' : motionLayer(look.motion));
     wallMotion();
     appearanceKey = key;
     renderHome();
   }
 
-  /** 动态壁纸 on or off (settings); the CSS also stops it for reduced motion and while an app is open. */
-  function wallMotion() { const general = api.getState().general; screen.dataset.wallMotion = general.wallpaperMotion === false || general.fastMode !== false ? 'off' : 'on'; }
+  /** 動態桌布 on or off (settings); the CSS also stops it for reduced motion and while an app is open. */
+  function wallMotion() { screen.dataset.wallMotion = api.getState().general.wallpaperMotion === false ? 'off' : 'on'; }
+
+  // ---------- The island's mini player ----------
+  // A tap on the island while something plays opens it into a small player (who, the line, pause, stop, 聽取); a tap
+  // anywhere else, or the playing ending, takes it back in.
+  let cardMove = null;
+  const card = () => $('.island-card');
+  function openCard() {
+    const el = card();
+    if (!el.hidden && !cardMove) return;
+    cardMove?.cancel(); cardMove = null;
+    el.hidden = false;
+    $('.island').dataset.open = '';
+    cardMove = grow(win, el, islandIn($('.island'), el), {radius: 16, duration: 380, easing: 'bounce', fade: 1});
+    const move = cardMove;
+    move?.finished.then(() => { if (cardMove === move) cardMove = null; }, () => {});
+    el.querySelector('[data-system=toggle]')?.focus({preventScroll: true});
+  }
+  function closeCard({now = false} = {}) {
+    const el = card();
+    if (el.hidden) return;
+    cardMove?.cancel();
+    cardMove = now ? null : grow(win, el, islandIn($('.island'), el), {back: true, radius: 16, duration: 240});
+    const done = () => { el.hidden = true; delete $('.island').dataset.open; };
+    if (!cardMove) { done(); return; }
+    const move = cardMove;
+    move.finished.then(() => { if (cardMove !== move) return; done(); move.cancel(); cardMove = null; }, () => {});
+  }
+  mount.addEventListener('pointerdown', e => { if (!card().hidden && !e.target.closest('.island-card,.island')) closeCard(); }, {signal, capture: true});
+
+  // ---------- Playback ----------
+  function animate() {
+    win.cancelAnimationFrame(animation);
+    for (const bar of mount.querySelectorAll('.wave i,.visualizer i')) bar.style.removeProperty('transform');
+    for (const el of mount.querySelectorAll('.portrait')) el.style.removeProperty('--level');
+    if (disposed || !panelVisible || doc.hidden || motion.matches || playback.phase !== 'playing' || !api.getState().general.waveformEnabled) return;
+    // The waves are looked up a few times a second, not on every frame: a lookup goes through the whole phone page.
+    // Bars no longer playing when they are looked up again go back to rest.
+    let before = 0, looked = -1e9, five = [], vizs = [], portraits = [];
+    const draw = time => {
+      if (time - before > 32) {
+        const levels = api.levels();
+        if (time - looked > 400) {
+          const now = [...mount.querySelectorAll('.island-wave .wave i,.live-wave .wave i,[data-state=playing] .wave i')];
+          for (const bar of five) if (!now.includes(bar)) bar.style.removeProperty('transform');
+          five = now; vizs = [...mount.querySelectorAll('.visualizer')]; portraits = [...mount.querySelectorAll('.portrait')]; looked = time;
+        }
+        five.forEach((bar, i) => bar.style.transform = 'scaleY(' + (.2 + .8 * (levels[i % 5] || 0)) + ')');
+        for (const viz of vizs) {
+          const bars = viz.children, n = bars.length;
+          for (let i = 0; i < n; i++) {
+            const envelope = .35 + .65 * Math.sin(Math.PI * (i + .5) / n);
+            bars[i].style.transform = 'scaleY(' + (.08 + .92 * envelope * (levels[Math.floor(i * 5 / n)] || 0)) + ')';
+          }
+        }
+        const average = levels.reduce((a, b) => a + b, 0) / (levels.length || 1);
+        for (const el of portraits) el.style.setProperty('--level', average.toFixed(3));
+        before = time;
+      }
+      animation = win.requestAnimationFrame(draw);
+    };
+    animation = win.requestAnimationFrame(draw);
+  }
+  function paintPlayback(state) {
+    playback = state;
+    const on = ACTIVE_PHASES.includes(state.phase);
+    const island = $('.island');
+    island.toggleAttribute('data-active', on && !!state.speaker);
+    island.dataset.engine = state.speaker ? engineOf(state.speaker) : 'none';
+    $('.island-avatar').textContent = (state.speaker || '').slice(0, 1);
+    $('.island-title').textContent = on ? (state.phase === 'waiting' ? '等待 ' + state.speaker : state.speaker || '聽取') : '';
+    $('.island-wave').hidden = !on || state.phase === 'waiting';
+    const c = card();
+    c.dataset.engine = island.dataset.engine;
+    c.querySelector('.ic-avatar').innerHTML = on && state.speaker ? avatar(state.speaker, engineOf(state.speaker), 40) : '';
+    if (!on || !state.speaker) closeCard();
+    island.setAttribute('aria-label', on ? '檢視 ' + state.speaker + ' 的播放狀態' : '開啟聽取');
+    renderWidgets();
+    today?.paint(['playing']);
+    for (const el of mount.querySelectorAll('[data-playing-speaker]')) el.textContent = state.speaker || '等待播放';
+    for (const el of mount.querySelectorAll('[data-playing-message]')) el.textContent = state.line?.translation || state.message || '點選臺詞開始';
+    for (const el of mount.querySelectorAll('[data-system=toggle]')) {
+      el.innerHTML = icon(state.phase === 'playing' ? 'pause' : 'play', true);
+      el.disabled = !['playing', 'paused', 'generating'].includes(state.phase);
+    }
+    for (const v of views.values()) v.onPlayback?.(state);
+    animate();
+  }
 
   // ---------- Avatars ----------
   // Pictures for avatars: the user's choice (an album photo, or text), else the tavern's own avatar for that name
@@ -462,13 +926,22 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       if (a.kind === 'text') { delete map[name]; continue; }
       used.add(a.photoId);
       if (!avatarURLs.has(a.photoId)) {
-        const photo = await api.getPhoto(a.photoId).catch(() => null);
+        // an avatar is a few dozen pixels wide: the photo's small picture (ui/thumbs.js)
+        const blob = await thumbBlob(api, {id: a.photoId});
         if (run !== avatarRun || disposed) return;
-        avatarURLs.set(a.photoId, photo?.blob ? win.URL.createObjectURL(photo.blob) : '');
+        avatarURLs.set(a.photoId, blob ? win.URL.createObjectURL(blob) : '');
       }
       if (avatarURLs.get(a.photoId)) map[name] = avatarURLs.get(a.photoId);
     }
     for (const [id, url] of avatarURLs) if (!used.has(id)) { if (url) win.URL.revokeObjectURL(url); avatarURLs.delete(id); }
+    // A role with a key of its own (another card has someone of that name) shows its own choice, not the other one's.
+    for (const r of api.rolesHere?.() || []) {
+      if (!r.ownKey) continue;
+      if (chosen[r.ownKey]?.kind === 'text') delete map[r.name];
+      else if (map[r.ownKey]) map[r.name] = map[r.ownKey];
+      else if (chosen[r.name]) { delete map[r.name]; if (tavern.characters[r.name]) map[r.name] = tavern.characters[r.name]; }
+      if (map[r.name]) map[r.ownKey] = map[r.name];
+    }
     const key = JSON.stringify(map);
     if (key === avatarKey || disposed) return;
     avatarKey = key;
@@ -497,6 +970,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     for (const el of mount.querySelectorAll('[data-net-label]')) el.textContent = n.label;
     for (const el of mount.querySelectorAll('[data-battery-label]')) el.textContent = b ? `${b.level}%${b.charging ? ' · 充電中' : b.low ? ' · 電量低' : ''}` : '電量未知';
     $('.status-icons').setAttribute('aria-label', `開啟控制中心，或向下拖動（${n.label}，${batteryText}）`);
+    today?.paint(['battery']);
   }
   win.addEventListener('online', paintDevice, {signal});
   win.addEventListener('offline', paintDevice, {signal});
@@ -515,6 +989,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const d = dialog('控制中心', `<div class="control-grid">
       <div class="control-tile wide cc-device"><span class="net" data-net></span><span data-net-label></span><span class="cc-battery"><span class="battery" data-battery aria-hidden="true"></span><span data-battery-label></span></span></div>
       <button class="control-tile wide" data-system="story-time"><span class="bubble">${icon('notes')}</span><span>劇情時間<small data-story-label></small></span></button>
+      ${musicTile('control')}
+      <div class="control-tile wide" style="flex-direction:column;align-items:stretch"><div class="meter-label"><span>播放音量</span><output>${Math.round(p.volume * 100)}%</output></div><input class="slider" data-control="volume" type="range" min="0" max="100" value="${Math.round(p.volume * 100)}" aria-label="播放音量"></div>
       <div class="control-tile wide cc-toggles">${toggles.map(([key, glyphKey, label, value]) => `<button class="cc-toggle" data-control="${key}" aria-pressed="${value}"><span class="bubble">${icon(glyphKey)}</span>${label}</button>`).join('')}<button class="cc-toggle" data-system="power" aria-pressed="true"><span class="bubble">${icon('lock')}</span>鎖屏</button></div>
       <div class="control-tile wide" style="flex-direction:column;align-items:stretch"><span>主題</span><div class="segmented">${[['system', '跟隨系統'], ['light', '日間'], ['dark', '夜間']].map(([key, label]) => `<button data-theme="${key}" aria-pressed="${p.theme === key}">${label}</button>`).join('')}</div></div>
     </div>`, {top: true});
@@ -616,8 +1092,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   mount.addEventListener('click', event => {
     const b = event.target.closest('button');
     if (!b || b.disabled) return;
-    if (b.dataset.app) { open(b.dataset.app); return; }
-    if (b.dataset.openRole) { open('roles', b.dataset.openRole); return; }
+    if (b.dataset.app) { run(() => open(b.dataset.app, undefined, b.closest('.island-card') || b.querySelector('.icon-tile') || b)); closeCard({now: true}); return; }
+    if (b.dataset.openRole) { run(() => open('roles', b.dataset.openRole)); return; }
     if (b.hasAttribute('data-slot')) { notify('這個位置留給以後的新 App'); return; }
     if (!b.dataset.system) return;
     run(() => {
@@ -627,42 +1103,32 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
         case 'back': back(); break;
         case 'power': locked ? unlock() : lock(); break;
         case 'unlock': unlock(); break;
-        case 'island': open('roles'); break;
+        case 'island': {
+          const pending = playback.phase === 'waiting' && api.pendingRole();
+          if (pending) openPendingRole(pending);
+          else if (b.hasAttribute('data-active') && b.classList.contains('island')) { if (card().hidden) openCard(); else closeCard(); }
+          else open('roles', undefined, b);
+          break;
+        }
         case 'story-time': return editStoryTime();
         case 'control': if (Date.now() - pulledAt > 400) control(); break;
         case 'size': b.textContent = api.panelSize?.() || b.textContent; break;
-        case 'help': help('桌面左右滑動翻頁，圖示開啟對應應用；底部橫條或左上角返回鍵回到桌面。\n從螢幕頂端往下拉（或點右上角的訊號和電量）開啟控制中心，往上推收起。側鍵可以看鎖屏，鎖屏隨時可以跳過。\n\n訊號和電量是你裝置上的真實狀態（有的瀏覽器不提供電量，比如 Safari、Firefox）。日期和時間跟隨劇情，點桌面時間可手動設定。角色庫保存角色名稱與固定外貌。'); break;
+        case 'stop': api.stop(); break;
+        case 'help': help('桌面左右滑動翻頁，圖示開啟對應應用；第一頁再往右滑是「今天」小元件頁，點「編輯」或長按小元件可以新增、移除、拖動換位置；底部橫條或左上角返回鍵回到桌面。\n從螢幕頂端往下拉（或點右上角的訊號和電量）開啟控制中心，往上推收起。側鍵可以看鎖屏，鎖屏隨時可以跳過。\n\n訊號和電量是你裝置上的真實狀態（有的瀏覽器不提供電量，比如 Safari、Firefox）。日期和時間跟隨劇情，點桌面時間可手動設定。角色庫儲存角色名稱與固定外貌。'); break;
       }
     });
   }, {signal});
-  // A mouse drags the home screen sideways to change page (fingers swipe it natively); a drag is not also a tap.
-  {
-    const pagesEl = $('.home-pages');
-    let drag = null, dragged = 0;
-    pagesEl.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0 && pagesEl.children.length > 1) drag = {id: e.pointerId, x: e.clientX, left: pagesEl.scrollLeft, moved: false}; }, {signal});
-    win.addEventListener('pointermove', e => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const dx = e.clientX - drag.x;
-      if (!drag.moved && Math.abs(dx) < 6) return;
-      if (!drag.moved) { drag.moved = true; pagesEl.style.scrollSnapType = 'none'; pagesEl.style.scrollBehavior = 'auto'; }
-      pagesEl.scrollLeft = drag.left - dx;
-    }, {signal});
-    win.addEventListener('pointerup', e => {
-      const d = drag; drag = null;
-      if (!d?.moved) return;
-      const w = pagesEl.clientWidth || 1, dx = e.clientX - d.x;
-      let page = Math.round(d.left / w);
-      if (Math.abs(dx) > w * 0.15) page += dx < 0 ? 1 : -1;
-      page = Math.max(0, Math.min(pagesEl.children.length - 1, page));
-      pagesEl.style.scrollSnapType = ''; pagesEl.style.scrollBehavior = '';
-      pagesEl.scrollTo({left: page * w, behavior: 'smooth'});
-      dragged = Date.now();
-    }, {signal});
-    pagesEl.addEventListener('click', e => { if (Date.now() - dragged < 350) { e.stopPropagation(); e.preventDefault(); } }, {signal, capture: true});
-  }
+  // A drag pages the desktop without selecting its labels or dragging images.
+  installHomeSwipe($('.home-pages'),{signal});
+  // How far 今天 is in (1: all of it): the wallpaper blurs and the dock and dots go, following the finger.
   $('.home-pages').addEventListener('scroll', e => {
-    const i = Math.round(e.target.scrollLeft / (e.target.clientWidth || 1));
+    const w = e.target.clientWidth || 1, i = pageNow(), into = today ? Math.min(1, Math.max(0, 1 - e.target.scrollLeft / w)) : 0;
     mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
+    home.style.setProperty('--today', into.toFixed(3));
+    home.toggleAttribute('data-today', into > .5);
+    home.toggleAttribute('data-today-in', into > .002);
+    syncStill();
+    if (into < .2 && today?.editing) today.leave();
   }, {signal, passive: true});
   // Mouse and pen through pointer events; fingers through touch events, whose moves can be held back from scrolling.
   mount.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' && e.button === 0) gestureStart(e.target, e.clientX, e.clientY); }, {signal});
@@ -673,8 +1139,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   mount.addEventListener('touchmove', e => { const t = e.touches[0]; if (t && gesture && gestureMove(t.clientX, t.clientY) && e.cancelable) e.preventDefault(); }, {signal, passive: false});
   mount.addEventListener('touchend', e => { const t = e.changedTouches[0]; if (t) gestureEnd(t.clientX, t.clientY); }, {signal});
   mount.addEventListener('touchcancel', () => gestureEnd(0, 0, true), {signal});
+  // Words typed into a box are not getting around by keys (a phone's own keyboard sends keys too): animations stay.
+  const typing = el => el?.isContentEditable || el?.tagName === 'TEXTAREA' || (el?.tagName === 'INPUT' && /^(text|search|url|email|tel|password|number)$/.test(el.type));
   doc.addEventListener('keydown', e => {
-    doc.documentElement.dataset.keyboard = 'true';
+    if (!typing(e.target) || e.key === 'Tab' || e.key === 'Escape') doc.documentElement.dataset.keyboard = 'true';
     if (e.key === 'Escape') {
       e.preventDefault();
       if (sheet || locked || active) back(); else api.close();
@@ -686,27 +1154,39 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     }
   }, {signal});
   doc.addEventListener('pointerdown', () => delete doc.documentElement.dataset.keyboard, {signal});
-  doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { run(refreshStoryTime); countUnread(); countMoments(); refreshQueue.resume(); } }, {signal});
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden && active) { const view=views.get(active); (view?.suspend || view?.leave)?.call(view); } else if (active && !locked && panelVisible) run(() => views.get(active)?.resume?.()); if (!doc.hidden) { run(refreshStoryTime); countUnread(); countMoments(); refreshQueue.resume(); } animate(); }, {signal});
   media.addEventListener('change', theme, {signal});
 
   const unsubscribe = api.subscribe(event => {
     if (disposed) return;
-    if (event.type === 'settings') { const nextWorld=api.getState().general.worldMode;setWorldMode(nextWorld);if(nextWorld!==displayedWorld){displayedWorld=nextWorld;renderHome();for(const name of views.keys())refreshView(name);doc.title=worldText('傳音玉符');} theme(); renderWidgets(); wallMotion(); run(refreshAvatars); }
+    // Tavern Pocket has no voice dubbing: the player's state is only kept, never painted.
+    if (event.type === 'playback') { lastPhase = event.phase; playback = event; }
+    if (event.type === 'settings') { const nextWorld=api.getState().general.worldMode;setWorldMode(nextWorld);if(nextWorld!==displayedWorld){displayedWorld=nextWorld;renderHome();for(const name of views.keys())refreshView(name);doc.title=worldText('傳音玉符');} theme(); renderWidgets(); today?.paint(['cast', 'wallet']); animate(); wallMotion(); quietly(refreshAvatars); }
     if (event.type === 'phone') run(() => appearance(event.preferences));
+    if (['chat', 'library', 'space'].includes(event.type)) todayLater();
     if (event.type === 'library') {
-      const key = ({photos: 'gallery', notes: 'notes'})[event.collection];
+      if (event.collection === 'photos') today?.albumChanged();
+      const key = ({photos: 'gallery', notes: 'notes', books: 'picbook'})[event.collection];
       if (active === key) run(() => views.get(key)?.refresh());
     }
+    if (event.type === 'albums') { if (active === 'gallery') run(() => views.get('gallery')?.refresh()); views.get('draw')?.onAlbums?.(); }
+    if (event.type === 'audio-ready') views.get('listen')?.onPlayback?.(api.status());
     if (event.type === 'draw') views.get('draw')?.onDraw?.(event);
-    if (event.type === 'chat') { refreshView('chat', 'chat', event); countUnread(); }
+    if (event.type === 'logs') views.get('logs')?.onLogs?.();
+    if (event.type === 'assistant') run(() => views.get('assistant')?.onAssistant?.(event));
+    if (event.type === 'music') { run(() => views.get('music')?.onMusic?.(event)); paintMusic(); }
+    if (event.type === 'wardrobe') run(() => views.get('wardrobe')?.onWardrobe?.(event));
+    if (event.type === 'generator') run(() => views.get('generator')?.onGenerator?.(event));
+    if (event.type === 'theater') run(() => views.get('generator')?.onTheater?.(event));
+    if (event.type === 'chat') { refreshView('chat', 'chat', event); countUnread(); if (event.incoming && !(active === 'chat' && views.get('chat')?.showing?.() === event.threadId)) notify(`${event.incoming.from}：${event.incoming.kind === 'text' ? event.incoming.text : '發來' + (event.incoming.count > 1 ? ` ${event.incoming.count} 條` : '一條') + '訊息'}`.slice(0, 80), {tap: () => { open('chat'); withView('chat', v => v.openThread?.(event.threadId)); }}); }
     if (event.type === 'moments') { refreshView('chat'); countMoments(); }
     if (event.type === 'call') calls.update(event.call);
     if (event.type === 'forum' || event.type === 'peek') { const app = event.type; if (active === app) run(() => views.get(app)?.refresh()); }
     if (event.type === 'pocket') refreshView('chat', 'chat');
     if (event.type === 'pocket' || event.type === 'csb' || event.type === 'space') run(() => refreshStoryTime({reset: event.type === 'space'}));
     if (event.type === 'pocket' || event.type === 'csb') for (const name of POCKET_APPS) refreshView(name);
-    // 分区: another card was opened in the tavern; the open app and the badges follow it.
-    if (event.type === 'space') { for (const name of views.keys()) refreshView(name); countUnread(); countMoments(); }
+    // 分區: another card was opened in the tavern; the open app and the badges follow it.
+    if (event.type === 'space') { run(refreshAvatars); for (const name of views.keys()) refreshView(name); countUnread(); countMoments(); }
     if (event.type === 'sync') {
       views.get('settings')?.onSync?.();
       // Content from another device: say so once, when that sync is over.
@@ -741,23 +1221,61 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   }
 
   // ---------- Host hooks ----------
-  const previousOpenRole = win.stTtsOpenRole, previousVisibility = win.stTtsPanelVisibility, previousOpenDraw = win.stTtsOpenDraw;
+  const previousOpenRole = win.stTtsOpenRole, previousVisibility = win.stTtsPanelVisibility, previousOpenDraw = win.stTtsOpenDraw, previousOpenThread = win.stTtsOpenThread;
   win.stTtsOpenRole = id => open('roles', id);
+  const previousOpenApp = win.stTtsOpenApp;
+  /** An App the tavern page asked for (the music island's double tap): taken when the phone shows, or right away. */
+  // 'chat:moments': the chat app on 動態 (the 動態小窗's tap).
+  function openPart(value) {
+    const [name, part] = String(value || '').split(':');
+    if (!LOADERS[name]) return false;
+    open(name);
+    if (part === 'moments') withView('chat', v => v.showMoments?.());
+    return true;
+  }
+  function takeApp() { return openPart(api.takeApp?.()); }
+  win.stTtsOpenApp = name => run(() => name && openPart(name) || takeApp());
   function takeDraw() {
     const request = api.takeDraw?.();
     if (!request) return false;
     open('draw');
-    views.get('draw')?.load?.(request);
+    withView('draw', v => v.load?.(request));
     return true;
   }
   win.stTtsOpenDraw = () => run(takeDraw);
-  win.stTtsPanelVisibility = visible => {
+  /** The chat a message card on the tavern page was double-tapped for (msg-island.js). */
+  function takeThread() {
+    const id = api.takeThread?.();
+    if (!id) return false;
+    open('chat');
+    withView('chat', v => v.openThread?.(id));
+    return true;
+  }
+  win.stTtsOpenThread = () => run(takeThread);
+  // The browser's back while the phone is open (the edge swipe on a phone, see index.js): whatever is on top closes
+  // the way Esc closes it (a picture, the 改提示詞 box, a sheet), else the app goes back a step. false at home: the
+  // phone itself closes.
+  win.stTtsBack = () => {
+    if (!sheet && !locked && !active && !doc.querySelector('.sttts-ask, .sttts-viewer, .album-viewer')) return false;
+    const keyboard = doc.documentElement.dataset.keyboard;
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+    // It was not a key: the phone keeps its animations (they are off while a keyboard is used).
+    if (keyboard === undefined) delete doc.documentElement.dataset.keyboard;
+    return true;
+  };
+  win.stTtsPanelVisibility = (visible, {preserveView = false} = {}) => {
+    const reopening = visible && !panelVisible;
     panelVisible = visible;
     doc.documentElement.toggleAttribute('data-panel-hidden', !visible);
     if (visible) { callState(); run(refreshAvatars); floatingBar(); run(refreshStoryTime); countUnread(); countMoments(); refreshQueue.resume(); if (active) refreshView(active); }
-    if (!visible) sheet?.close(null);
+    if (!visible) { closeSheets(); if (active) views.get(active)?.leave?.(); }
     else if (takeDraw()) { /* opened from a chat picture */ }
-    else if (preferences?.lockOnOpen) lock();
+    else if (takeThread()) { /* opened from a message card */ }
+    else if (takeApp()) { /* opened from the music island */ }
+    else if (preferences?.lockOnOpen && !api.pendingRole()) lock();
+    else if (reopening && !preserveView && !preferences?.lockOnOpen && !api.pendingRole()) { unlock(); showHome(true); }
+    else if (active && !locked && !doc.hidden) run(() => views.get(active)?.resume?.());
+    animate();
   };
   function dispose() {
     if (disposed) return;
@@ -767,23 +1285,32 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     unsubscribe();
     refreshQueue.dispose();
     controller.abort();
-    sheet?.close(null);
+    closeSheets();
+    inert.dispose();
     for (const v of views.values()) v.dispose();
     calls.dispose();
     for (const url of avatarURLs.values()) if (url) win.URL.revokeObjectURL(url);
     setAvatarPictures({});
-    for (const url of assets.values()) win.URL.revokeObjectURL(url);
-    assets.clear();
+    for (const url of [...assets.values(), wallURL]) if (url) win.URL.revokeObjectURL(url);
+    assets.clear(); wallURL = ''; win.clearTimeout(todayTimer);
+    today?.dispose();
     win.clearTimeout(toastTimer);
     win.clearTimeout(openTimer);
     win.clearTimeout(unreadTimer); win.clearTimeout(freshTimer);
     win.stTtsOpenRole = previousOpenRole;
+    win.stTtsOpenApp = previousOpenApp;
     win.stTtsPanelVisibility = previousVisibility;
     win.stTtsOpenDraw = previousOpenDraw;
+    win.stTtsOpenThread = previousOpenThread;
+    if (win.stTtsBack) delete win.stTtsBack;
   }
   win.addEventListener('pagehide', dispose, {signal});
+  today = todayPage({doc, win, api, open, confirm, dialog, notify, signal, engineOf, appIcon, playback: () => playback, battery: () => batteryState(battery),
+    openThread: (id, from) => { open('chat', undefined, from); withView('chat', v => v.openThread?.(id)); }});
   applyThemeMode();
   renderHome();
+  run(() => today.refresh());
+  const clockTimer = win.setInterval(clock, 15000);
   paintDevice();
   countUnread();
   countMoments();
@@ -800,13 +1327,17 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     await refreshStoryTime();
     if (disposed) return;
     if (takeDraw()) { /* opened from a chat picture */ }
+    else if (takeThread()) { /* opened from a message card */ }
+    else if (takeApp()) { /* opened from the music island */ }
     else if (p.lockOnOpen) lock();
   }).catch(error => {
     if (disposed) return;
     notify(error.message, {error: true});
     return appearance(fallback);
   });
-  return {ready, open, home: showHome, back, lock, unlock, dispose, views, get active() { return active; }, get locked() { return locked; }};
+  // Once the phone is up, the other apps come in idle moments.
+  ready.then(() => { if (!disposed) win.setTimeout(preloadApps, 600); });
+  return {ready, open, home: showHome, back, lock, unlock, dispose, views, loadApps: () => Promise.all(Object.keys(LOADERS).map(loadApp)), get active() { return active; }, get locked() { return locked; }};
 }
 
 if (typeof window !== 'undefined' && window.document.getElementById('root')) {

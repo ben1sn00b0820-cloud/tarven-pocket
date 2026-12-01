@@ -192,7 +192,7 @@ test('native chat background strips complete status blocks while preserving unfi
 test('new native presets explain real photo URLs without replacing user edits', () => {
   const preset = defaultChat().presets[0];
   const features = preset.entries.find(entry=>entry.id==='features');
-  assert.equal(preset.rev,7); assert.match(features.text,/图片 https:/);
+  assert.equal(preset.rev,8); assert.match(features.text,/[圖图]片 https:/);
   const edited = normalizeChatPreset({...preset,rev:6,entries:[{...features,text:'使用者自行定義'}]});
   assert.equal(edited.entries[0].text,'使用者自行定義');
 });
